@@ -28,7 +28,7 @@ import { startAutoUpdater } from "./services/autoUpdate";
 import { getConfigWithSources, saveConfigToFile, triggerRestart, isRunningInDocker, CONFIG_SCHEMA } from "./core/configApi";
 import { logBuffer } from "./core/logger";
 import { rateLimiter } from "./core/rateLimiter";
-import { getBridgeStatuses, refreshBridges, getExternalWebdavStatus, getMountReadiness, evaluateMountReadiness } from "./services/mount";
+import { getBridgeStatuses, refreshProviderMountCache, getExternalWebdavStatus, getMountReadiness, evaluateMountReadiness } from "./services/mount";
 import { getPreWarmStatus } from "./services/cloudLinks/bridge";
 import { getBlacklistEntries, getBlacklistCount, addToBlacklist, removeFromBlacklist, isBlacklisted } from "./core/blacklist";
 import { tokenRotator } from "./core/tokenRotator";
@@ -332,10 +332,10 @@ export function startServer() {
     res.json({ ok: true, bridges: getBridgeStatuses() });
   });
 
-  /** POST /api/webdav/refresh — Forces a cache refresh on all active bridges. */
+  /** POST /api/webdav/refresh — Refreshes provider bridges and mounted VFS caches. */
   app.post("/api/webdav/refresh", async (_req, res) => {
     try {
-      await refreshBridges();
+      await refreshProviderMountCache();
       res.json({ ok: true, message: "Cache refreshed", bridges: getBridgeStatuses() });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err?.message || String(err) });

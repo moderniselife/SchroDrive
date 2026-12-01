@@ -26,6 +26,7 @@ import { registry } from '../providers';
 import type { AddMagnetResult, TorrentInfo, TorrentStatusResult } from '../providers';
 import { sanitiseName, base32ToHex } from '../core/utils';
 import { findProviderTorrentWithStatus, shouldPollTorrent, type ProviderInventory } from './arrBridgeStatus';
+import { refreshProviderMountCache } from './mount';
 
 // ===========================================================================
 // Constants
@@ -94,6 +95,8 @@ interface TrackedTorrent {
   pollAttempts: number;
   /** Whether we've already scanned for mount files. */
   mountScanned: boolean;
+  /** Whether the provider/WebDAV+rclone refresh was requested after completion. */
+  mountRefreshRequested?: boolean;
 }
 
 // ===========================================================================
@@ -137,7 +140,7 @@ function loadTrackedTorrents(): void {
 }
 
 function stateFingerprint(torrent: TrackedTorrent): string {
-  return `${torrent.state}|${torrent.progress}|${torrent.size}|${torrent.completionOn}|${torrent.mountScanned}|${torrent.contentPath}|${torrent.name}|${torrent.pollAttempts}`;
+  return `${torrent.state}|${torrent.progress}|${torrent.size}|${torrent.completionOn}|${torrent.mountScanned}|${torrent.mountRefreshRequested}|${torrent.contentPath}|${torrent.name}|${torrent.pollAttempts}`;
 }
 
 /** Express server instance (last started, for backwards compat). */
@@ -261,6 +264,7 @@ export async function pollDebridStatus(): Promise<void> {
   const providers = registry.ordered();
   type ProviderTorrent = { provider: string; id: string; status: string; progress: number; bytes: number; name: string };
   const inventories: ProviderInventory<ProviderTorrent>[] = [];
+  const refreshedProviders = new Set<string>();
   const submittedIdsByProvider = new Map<string, string[]>();
   for (const torrent of pending) {
     for (const result of torrent.providerResults) {
@@ -333,6 +337,19 @@ export async function pollDebridStatus(): Promise<void> {
         // Don't set to uploading yet — wait for mount scan to find files
         if (!torrent.mountScanned) {
           torrent.state = 'stalledDL'; // Signal: ready but waiting for mount
+          if (!torrent.mountRefreshRequested) {
+            if (!refreshedProviders.has(info.provider)) {
+              const refreshed = await refreshProviderMountCache([info.provider]);
+              refreshedProviders.add(info.provider);
+              console.log(
+                `${LOG_PREFIX} Provider mount refresh ${refreshed ? 'completed' : 'was unavailable'} for ${info.provider}`,
+              );
+            }
+            // One refresh attempt per completion prevents a status poll loop
+            // from repeatedly hitting the provider while the mount scanner
+            // waits for the refreshed view.
+            torrent.mountRefreshRequested = true;
+          }
         }
       } else if (s === 'error' || s === 'dead' || s === 'failed') {
         torrent.state = 'error';
