@@ -12,7 +12,7 @@ describe("shared mount readiness guard", () => {
     const originalProviders = config.providers;
     const originalRcPort = config.mountRcloneRcPort;
     const originalFetch = globalThis.fetch;
-    const requests: Array<{ url: string; body: string }> = [];
+    const requests: Array<{ url: string; body: string; headers: HeadersInit; signal?: AbortSignal }> = [];
 
     config.providers = ["alldebrid"];
     config.mountRcloneRcPort = 19072;
@@ -20,6 +20,8 @@ describe("shared mount readiness guard", () => {
       requests.push({
         url: String(input),
         body: String(init?.body || ""),
+        headers: init?.headers || {},
+        signal: init?.signal,
       });
       return new Response(null, { status: 200 });
     }) as typeof fetch;
@@ -41,6 +43,8 @@ describe("shared mount readiness guard", () => {
       ]);
       expect(requests.every((request) => JSON.parse(request.body).fs === "alldebrid:")).toBe(true);
       expect(requests.every((request) => JSON.parse(request.body).recursive === "false")).toBe(true);
+      expect(requests.every((request) => new Headers(request.headers).get("authorization")?.startsWith("Basic "))).toBe(true);
+      expect(requests.every((request) => request.signal instanceof AbortSignal)).toBe(true);
     } finally {
       config.providers = originalProviders;
       config.mountRcloneRcPort = originalRcPort;
