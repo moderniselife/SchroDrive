@@ -861,6 +861,7 @@ All configuration is done via environment variables. Below is the complete refer
 |----------|---------|-------------|
 | `MOUNT_BASE` | `/mnt/schrodrive` (Linux) / `/Volumes/SchroDrive` (macOS) | Base mount directory |
 | `RCLONE_PATH` | `rclone` | Path to rclone binary |
+| `MOUNT_RCLONE_RC_PORT` | `5572` | Local rclone RC base port for targeted mount-cache refresh; set to `0` to disable |
 | `MOUNT_ALLOW_OTHER` | `true` | Allow other users to access mount |
 | `MOUNT_UID` / `PUID` | — | UID for mounted files |
 | `MOUNT_GID` / `PGID` | — | GID for mounted files |
