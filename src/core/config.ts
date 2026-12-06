@@ -163,6 +163,10 @@ export const config = {
   // Mount settings
   mountBase: defaultMountBase,
   rclonePath: process.env.RCLONE_PATH || "rclone",
+  // Local rclone RC base port. Set to 0 to disable targeted VFS invalidation.
+  // Provider ports are derived from config.providers (base + provider index).
+  // 5579 avoids rclone's own default RC port (5572).
+  mountRcloneRcPort: asNumber(process.env.MOUNT_RCLONE_RC_PORT, 5579),
   // An explicit MOUNT_OPTIONS value is a complete rclone override. When it is
   // absent, mount.ts composes its arguments from the individual MOUNT_* values.
   mountOptions: process.env.MOUNT_OPTIONS || "",
