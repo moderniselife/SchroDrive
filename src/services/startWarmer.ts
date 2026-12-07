@@ -21,7 +21,7 @@ import * as fs from "fs";
 import * as path from "path";
 import axios from "axios";
 import { config } from "../core/config";
-import { plexPathToLocal, warmFile, isUnreadable } from "./cacheWarmer";
+import { plexPathToLocal, warmFile, isUnreadable, withTimeout, WARM_FILE_TIMEOUT_MS } from "./cacheWarmer";
 import { repairPlexFile } from "./plexRepair";
 import { isAnyMediaServerStreaming } from "../integrations/plex";
 
@@ -280,13 +280,14 @@ export async function prewarmPass(opts: {
       }
       held.set(key, used(key) + 1);
       try {
-        await warm(local);
+        await withTimeout(warm(local), WARM_FILE_TIMEOUT_MS); // a hung read mustn't stall a worker for good
         progress.warmedAt[plexFile] = now();
         progress.mountOf![plexFile] = key;
         warmed++;
         status.done++;
         status.lastFile = path.basename(local);
       } catch (err: any) {
+        held.set(key, used(key) - 1);
         status.failed++;
         if (isUnreadable(err)) await repair(plexFile, err.code).catch(() => false);
         progress.warmedAt[plexFile] = now() - refreshMs + 24 * 60 * 60 * 1000; // try again tomorrow

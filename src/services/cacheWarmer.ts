@@ -182,7 +182,7 @@ export async function warmFile(file: string): Promise<void> {
 /** A read that never finishes (hung mount) must not stall the warmer forever. */
 export const WARM_FILE_TIMEOUT_MS = 3 * 60 * 1000;
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   return Promise.race([
     p.finally(() => clearTimeout(timer)),
