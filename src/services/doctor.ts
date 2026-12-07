@@ -193,7 +193,7 @@ async function tmdbCheck(): Promise<Check> {
 
 function webdavConfigChecks(): Check[] {
   try {
-    const file = path.join(config.dataDir, "webdav.json");
+    const file = config.webdavMountsFile;
     if (!fs.existsSync(file)) return [];
     const entries = JSON.parse(fs.readFileSync(file, "utf8"));
     return (Array.isArray(entries) ? entries : []).flatMap((e: any) => webdavOptionChecks(String(e?.name), e?.mountOptions || {}));

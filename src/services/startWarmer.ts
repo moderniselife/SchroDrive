@@ -139,7 +139,7 @@ export function mountKey(localPath: string, mountBase = config.mountBase): strin
  * actually watch: half of its vfs-cache-max-size. A 50G cache holds ~640;
  * Joe's 2T WebDAV cache holds all ~30k.
  */
-export function titleBudgets(globalMax = config.mountVfsCacheMaxSize, webdavFile = path.join(config.dataDir, "webdav.json")): (key: string) => number {
+export function titleBudgets(globalMax = config.mountVfsCacheMaxSize, webdavFile = config.webdavMountsFile): (key: string) => number {
   const perWebdav = new Map<string, number>();
   try {
     for (const e of JSON.parse(fs.readFileSync(webdavFile, "utf8"))) {
