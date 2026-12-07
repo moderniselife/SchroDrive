@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, it } from "bun:test";
 import {
   classifyTorrent,
   filterByCategory,
@@ -35,5 +35,16 @@ describe("media classification", () => {
     const files = [{ name: "sample.mkv", size: 5 }, { name: "movie.mkv", size: 100 }, { name: "sub.srt", size: 10 }];
     expect(onlyBiggestFile(files)).toEqual([files[1]]);
     expect(onlyBiggestFile([files[0]])).toEqual([files[0]]);
+  });
+});
+
+describe('packs without episode numbers in the name', () => {
+  it('are shows when several videos are numbered episodes', () => {
+    expect(classifyTorrent('Friends 1080p', ['Friends/S01E01.mkv', 'Friends/S01E02.mkv', 'Friends/S01E02.nfo'])).toBe('shows');
+    expect(classifyTorrent('Family Guy', ['Family Guy 1x01 Death Has a Shadow.avi', 'Family Guy 1x02.avi'])).toBe('shows');
+  });
+  it('stay movies with one episode-like video or extras', () => {
+    expect(classifyTorrent('Inception 2010', ['Inception.2010.mkv', 'Sample/S01E01-sample.txt'])).toBe('movies');
+    expect(classifyTorrent('Up 2009', ['Up.2009.mkv'])).toBe('movies');
   });
 });
