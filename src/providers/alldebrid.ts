@@ -26,7 +26,7 @@ import { sanitiseName } from '../core/utils';
 import { config } from '../core/config';
 import { rateLimiter } from '../core/rateLimiter';
 import { tokenRotator } from '../core/tokenRotator';
-import { UnplayableTorrentError } from '../core/errors';
+import { UnplayableTorrentError, TransientResolutionError, isTransientResolutionFailure } from '../core/errors';
 import type {
   DebridProvider,
   TorrentInfo,
@@ -761,7 +761,7 @@ export class AllDebridProvider implements DebridProvider {
 
     if (rateLimiter.isRateLimited(PROVIDER_NAME) && !isRotated) {
       console.warn(`[${new Date().toISOString()}][ad] rate limited, cannot resolve download URL for magnet ${torrentId}`);
-      return null;
+      throw new TransientResolutionError('AllDebrid is rate limited');
     }
 
     await rateLimiter.throttle(PROVIDER_NAME);
@@ -803,6 +803,7 @@ export class AllDebridProvider implements DebridProvider {
         const duration = status === 429 ? 60 * 60 * 1000 : undefined; // 1 hour for 429
         tokenRotator.markTokenLimited(PROVIDER_NAME, downloadToken, `${status} ${err?.response?.statusText || 'limit'}`, duration);
       }
+      if (isTransientResolutionFailure(err)) throw new TransientResolutionError(err?.message || String(err));
       return null;
     }
   }
