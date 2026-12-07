@@ -1584,6 +1584,36 @@ export class WebDAVBridge {
     return dirs.filter((d) => this.categoryOf(d) === view);
   }
 
+  private learningCategories = false;
+
+  /**
+   * Fetches the file lists of torrents that look like movies by name but whose
+   * files aren't known yet, so packs named like movies move to their right
+   * category without waiting for someone to open them. A few per listing,
+   * in the background; each list is stored for good once fetched.
+   */
+  private async learnPackCategories(dirs: VirtualDirectory[], max = 10): Promise<void> {
+    if (this.learningCategories) return;
+    this.learningCategories = true;
+    try {
+      let n = 0;
+      for (const d of dirs) {
+        if (n >= max || rateLimiter.isRateLimited(this.provider)) break;
+        if ((d.files && d.files.length) || this.categoryMemo.has(d.id)) continue;
+        if (classifyTorrent(d.originalName || d.name) !== 'movies') continue;
+        if (this.cache.getTorrentInfo(d.id) || getCacheEntry(`files:${this.provider}:${d.id}`)) {
+          this.categoryOf(d);
+          continue;
+        }
+        n++;
+        await this.getFilesForTorrent(d).catch(() => []);
+        this.categoryOf(d);
+      }
+    } finally {
+      this.learningCategories = false;
+    }
+  }
+
   /**
    * A torrent's category. Real-Debrid listings carry no file names, so a pack
    * named just "BoJack Horseman" looks like a movie (and the movies view shows
@@ -1813,6 +1843,7 @@ export class WebDAVBridge {
     this.cache.setTorrentList(dirs);
     this.lastRefresh = new Date().toISOString();
     this.noteListing(dirs);
+    void this.learnPackCategories(dirs);
     return dirs;
   }
 
