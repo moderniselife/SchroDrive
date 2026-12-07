@@ -16,6 +16,7 @@
  * @module server
  */
 
+import { corsOrigins, maskConfigSecrets, dropMaskedSecrets } from "./core/secrets";
 import { getWarmStatus } from "./services/cacheWarmer";
 import { recentRepairs } from "./services/plexRepair";
 import { runDoctor, formatDoctor } from "./services/doctor";
@@ -53,7 +54,11 @@ import { browseMountedFilesystem, FilesystemBrowserError } from "./core/filesyst
 export function startServer() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
-  app.use(cors()); // Allow web GUI to connect
+  // The web GUI reaches the API through its own server, so browsers never
+  // need cross-origin access. Allowing every origin let any web page read
+  // this API (including /api/config) from a browser on the same network.
+  // CORS_ORIGINS=https://a.example,https://b.example (or *) opens it up.
+  app.use(cors({ origin: corsOrigins(process.env.CORS_ORIGINS) }));
 
   // ===========================================================================
   // Health Check
@@ -103,7 +108,7 @@ export function startServer() {
       const { config: configData, envPath } = getConfigWithSources();
       res.json({
         ok: true,
-        config: configData,
+        config: maskConfigSecrets(configData as any),
         envPath,
         isDocker: isRunningInDocker(),
         schema: CONFIG_SCHEMA,
@@ -119,7 +124,7 @@ export function startServer() {
    */
   app.post("/api/config", (req, res) => {
     try {
-      const updates = req.body?.config || {};
+      const updates = dropMaskedSecrets(req.body?.config || {});
       const result = saveConfigToFile(updates);
       if (result.success) {
         res.json({ ok: true, message: "Configuration saved", path: result.path });

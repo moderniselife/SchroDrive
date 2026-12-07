@@ -899,6 +899,7 @@ labels:
 | `CACHE_SPOT_CHECKS` | `5` | Random titles per library the warm-up test-reads each pass; a file that can't be read gets its folder rescanned by Plex so it shows as unavailable (or its replacement appears) instead of failing on Play. `0` turns it off |
 | `CACHE_WARM_ENABLED` | `true` | Pre-read the start and end of what Plex shows in On Deck and Recently Added, so those titles start instantly (needs `PLEX_URL`, `PLEX_TOKEN` and a VFS cache) |
 | `PLEX_REFRESH_ON_MOUNT` | `true` | Ask Plex to rescan once all mounts are healthy after startup or an outage, so files it marked unavailable come back |
+| `CORS_ORIGINS` | — | Websites allowed to call the API from a browser (comma-separated, or `*`). Unset: none; the web GUI doesn't need it |
 | `WEBDAV_BRIDGE_VERBOSE` | `false` | Log every request the debrid bridges serve (a Plex scan makes hundreds a minute) |
 | `WEBDAV_REFRESH_PER_SEC` | `2` | External WebDAV mounts: folders re-read per second in the background so added, upgraded or removed files show up without a short (slow) directory cache. `0` turns it off |
 | `UPDATE_GUARD_MAX_HOLD_H` | `6` | Longest `/api/update-safe` (Watchtower hook) postpones an update while someone is watching or Plex is scanning |
