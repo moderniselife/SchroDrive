@@ -1555,9 +1555,16 @@ export async function mountVirtualDrive(): Promise<void> {
           'dir-cache-time': '12h',
           'poll-interval': '0',
           'transfers': '4',
+          // Many WebDAV servers refuse more than ~10 requests in flight with
+          // "429 Too Many Requests"; a refused listing reaches Plex as "file
+          // not found". tpslimit caps the rate, this caps how many are open.
+          'max-connections': '8',
           'log-level': 'NOTICE',
           'retries': '1',
-          'low-level-retries': '3',
+          // A 429 is a "slow down", not a failure: rclone backs off and retries
+          // it. With 3 tries a busy server still failed lookups; 10 rode out a
+          // burst of 24 parallel lookups with no errors (3 of 401 failed before)
+          'low-level-retries': '10',
           'umask': '0022',
         };
 
