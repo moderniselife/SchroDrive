@@ -885,6 +885,8 @@ labels:
 | `MOUNT_VFS_CACHE_MAX_AGE` | `720h` | VFS cache max age |
 | `CACHE_WARM_ENABLED` | `true` | Pre-read the start and end of what Plex shows in On Deck and Recently Added, so those titles start instantly (needs `PLEX_URL`, `PLEX_TOKEN` and a VFS cache) |
 | `PLEX_REFRESH_ON_MOUNT` | `true` | Ask Plex to rescan once all mounts are healthy after startup or an outage, so files it marked unavailable come back |
+| `WEBDAV_REFRESH_PER_SEC` | `2` | External WebDAV mounts: folders re-read per second in the background so added, upgraded or removed files show up without a short (slow) directory cache. `0` turns it off |
+| `UPDATE_GUARD_MAX_HOLD_H` | `6` | Longest `/api/update-safe` (Watchtower hook) postpones an update while someone is watching or Plex is scanning |
 | `MOUNT_CACHE_DIR` | `DATA_DIR/rclone-cache` | Folder for cached file data, one subfolder per mount. A bigger disk keeps more titles starting instantly |
 | `MOUNT_VFS_CACHE_MAX_SIZE` | `50G` | VFS cache max size |
 | `WEBDAV_BRIDGE_ENABLED` | `true` | Enable API-to-WebDAV bridge |
