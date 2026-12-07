@@ -107,6 +107,23 @@ function extractHashFromResult(r: any): string | null {
 }
 
 /**
+ * Adds a magnet unless the account already holds that hash, so repeated scans
+ * cannot pile up copies of the same torrent.
+ */
+export async function addMagnetOnce(
+  provider: { listTorrents(): Promise<TorrentInfo[]>; addMagnet(magnet: string, name?: string): Promise<unknown> },
+  magnet: string,
+  name?: string,
+): Promise<void> {
+  const hash = extractHashFromMagnet(magnet);
+  if (hash) {
+    const existing = await provider.listTorrents().catch(() => [] as TorrentInfo[]);
+    if (existing.some(t => String(t.raw?.hash || '').toLowerCase() === hash)) return;
+  }
+  await provider.addMagnet(magnet, name);
+}
+
+/**
  * Attempts to re-add a dead torrent by searching the indexer and
  * adding the magnet to all configured providers.
  *
@@ -178,7 +195,7 @@ async function tryReaddViaIndexer(
   const providers = registry.ordered().filter(p => p.id !== excludeProvider);
   for (const p of providers) {
     try {
-      await p.addMagnet(magnet, searchTitle);
+      await addMagnetOnce(p, magnet, searchTitle);
       console.log(`[${new Date().toISOString()}][dead-scan] re-added to ${p.displayName}`, { searchTitle, hash: chosenHash });
       return true;
     } catch (e: any) {
@@ -191,6 +208,43 @@ async function tryReaddViaIndexer(
 // ===========================================================================
 // Phase 1: Provider-based Dead Scan (status = error/failed/stalled)
 // ===========================================================================
+
+/** Torrents already repaired once by this process. */
+const repairedOnce = new Set<string>();
+
+/** Last progress seen for each unfinished torrent, and when it last moved. */
+const progressSeen = new Map<string, { progress: number; since: number; repaired: boolean }>();
+
+/**
+ * Picks the torrents whose progress has not moved for `stallMinutes`.
+ *
+ * Age alone is not enough: a large download that is still advancing must not be
+ * deleted and restarted. Each stalled torrent is returned once, so a re-add that
+ * does not help is not repeated on every following scan.
+ */
+export function findStalledTorrents<T extends { id: string; progress: number; raw?: any }>(
+  providerId: string,
+  torrents: T[],
+  stallMinutes: number,
+  now: number = Date.now(),
+): T[] {
+  return torrents.filter(t => {
+    // Keyed by info hash where known, because a repair gives the torrent a new ID
+    const key = `${providerId}:${t.raw?.hash || t.id}`;
+    // Finished, or not started yet (queued is normal)
+    if (t.progress >= 100 || t.progress <= 0) return false;
+
+    const seen = progressSeen.get(key);
+    if (!seen || t.progress > seen.progress) {
+      progressSeen.set(key, { progress: t.progress, since: now, repaired: false });
+      return false;
+    }
+    if (seen.repaired || (now - seen.since) / 60000 < stallMinutes) return false;
+
+    seen.repaired = true;
+    return true;
+  });
+}
 
 /**
  * Scans all providers for torrents with dead status and attempts
@@ -215,17 +269,11 @@ async function scanProviderDead(): Promise<Record<string, any>> {
 
       // Pre-emptive repair: detect stalling torrents (not dead yet, but stuck)
       const stalling = config.preemptiveRepairEnabled
-        ? list.filter(t => {
-            if (provider.isTorrentDead(t)) return false;           // Already dead, handled separately
-            if (t.progress >= 100) return false;                   // Completed, not stalling
-            if (t.progress <= 0) return false;                     // Not started yet, normal
-            // Check if added long ago but still not finished (stalling)
-            if (t.addedAt) {
-              const ageMin = (Date.now() - t.addedAt.getTime()) / 60000;
-              return ageMin >= config.preemptiveRepairStallMinutes;
-            }
-            return false;
-          })
+        ? findStalledTorrents(
+            provider.id,
+            list.filter(t => !provider.isTorrentDead(t)),   // Dead ones are handled separately
+            config.preemptiveRepairStallMinutes,
+          )
         : [];
 
       console.log(`[${new Date().toISOString()}][dead-scan] ${provider.displayName}`, {
@@ -254,10 +302,21 @@ async function scanProviderDead(): Promise<Record<string, any>> {
 
       // Process dead torrents with 3-phase recovery
       for (const t of dead) {
+        // Mid-scan rate limits make every repair step fail; leave the rest for next time
+        if (provider.isRateLimited()) break;
+
         const title = torrentTitleLike(t);
 
+        // Look the hash up first: a failed repair leaves nothing to look it up from
+        let infoHash: string | null = null;
+        if (provider.getInfoHash) {
+          try { infoHash = await provider.getInfoHash(t.id); } catch {}
+        }
+        const repairKey = `${provider.id}:${(infoHash || t.id).toLowerCase()}`;
+
         // Phase A: Try repair on the same provider (like Zurg's enable_repair)
-        if (config.enableRepair && provider.repairTorrent) {
+        // A torrent that died again after a repair moves on to replacement
+        if (config.enableRepair && provider.repairTorrent && !repairedOnce.has(repairKey)) {
           let repairAttempts = 0;
           let repaired = false;
 
@@ -273,6 +332,7 @@ async function scanProviderDead(): Promise<Record<string, any>> {
           }
 
           if (repaired) {
+            repairedOnce.add(repairKey);
             summary.repaired.push({ provider: provider.id, title, attempts: repairAttempts });
             console.log(`[${new Date().toISOString()}][dead-scan] repaired on same provider`, {
               provider: provider.id, title, attempts: repairAttempts,
@@ -285,18 +345,13 @@ async function scanProviderDead(): Promise<Record<string, any>> {
         // This is unique to SchröDrive and goes beyond what Zurg can do
         let crossRepaired = false;
         if (config.enableRepair) {
-          let infoHash: string | null = null;
-          if (provider.getInfoHash) {
-            try { infoHash = await provider.getInfoHash(t.id); } catch {}
-          }
-
           if (infoHash) {
             const magnet = `magnet:?xt=urn:btih:${infoHash.toUpperCase()}`;
     const otherProviders = registry.enabled().filter(p => p.id !== provider.id);
 
             for (const other of otherProviders) {
               try {
-                await other.addMagnet(magnet, title);
+                await addMagnetOnce(other, magnet, title);
                 crossRepaired = true;
                 summary.crossRepaired.push({ from: provider.id, to: other.id, title });
                 console.log(`[${new Date().toISOString()}][dead-scan] cross-provider repair: ${provider.id} → ${other.id}`, { title });
@@ -311,14 +366,7 @@ async function scanProviderDead(): Promise<Record<string, any>> {
         // Phase C: Delete, blacklist, and search for replacement
         // (only if repair and cross-repair both failed)
 
-        // Extract infohash BEFORE deletion so we can exclude it from replacement search
-        const excludeHashes = new Set<string>();
-        if (provider.getInfoHash) {
-          try {
-            const hash = await provider.getInfoHash(t.id);
-            if (hash) excludeHashes.add(hash.toLowerCase());
-          } catch {}
-        }
+        const excludeHashes = new Set<string>(infoHash ? [infoHash.toLowerCase()] : []);
 
         try {
           await provider.deleteTorrent(t.id);
@@ -351,12 +399,11 @@ async function scanProviderDead(): Promise<Record<string, any>> {
  * persistent download failures (423 Locked, timeouts, etc.).
  *
  * For each dead torrent:
- * 1. Deletes it from the provider
- * 2. Blacklists the name
- * 3. Clears the dead flag from the bridge
- * 4. Searches for a replacement
+ * 1. Searches for and adds a replacement
+ * 2. Clears the dead flag from the bridge
+ * 3. Only if a replacement was added: deletes and blacklists the original
  */
-async function scanBridgeDead(): Promise<Record<string, any>> {
+export async function scanBridgeDead(): Promise<Record<string, any>> {
   const summary: Record<string, any> = { processed: 0, deleted: 0, replaced: 0 };
   const bridges = getActiveBridges();
 
@@ -397,11 +444,38 @@ async function scanBridgeDead(): Promise<Record<string, any>> {
         } catch {}
       }
 
-      // 1. Delete from provider
+      // Without the hash the search could pick this same torrent, which the delete would then remove
+      if (excludeHashes.size === 0) {
+        console.warn(`[${new Date().toISOString()}][dead-scan] no info hash, keeping torrent`, { name: info.name, id: torrentId });
+        bridge.clearDeadTorrent(torrentId);
+        continue;
+      }
+
+      // 1. Add a replacement first. The original stays until one exists.
+      let replaced = false;
+      try {
+        replaced = await tryReaddViaIndexer(info.name, undefined, excludeHashes);
+      } catch (e: any) {
+        console.warn(`[${new Date().toISOString()}][dead-scan] replacement search failed for bridge-dead torrent`, {
+          name: info.name,
+          err: e?.message,
+        });
+      }
+
+      // 2. Clear the flag either way; further failed plays will raise it again
+      bridge.clearDeadTorrent(torrentId);
+
+      if (!replaced) {
+        console.warn(`[${new Date().toISOString()}][dead-scan] no replacement found, keeping torrent`, { name: info.name });
+        continue;
+      }
+      summary.replaced++;
+
+      // 3. Delete the broken original and blacklist it
       try {
         await provider.deleteTorrent(torrentId);
         summary.deleted++;
-        console.log(`[${new Date().toISOString()}][dead-scan] deleted bridge-dead torrent from ${providerName}`, {
+        console.log(`[${new Date().toISOString()}][dead-scan] replaced bridge-dead torrent on ${providerName}`, {
           name: info.name,
           id: torrentId,
         });
@@ -410,36 +484,9 @@ async function scanBridgeDead(): Promise<Record<string, any>> {
           err: e?.message,
         });
       }
-
-      // 2. Blacklist the name AND hash
-      addToBlacklist(
-        info.name,
-        `Bridge-detected dead (${info.failureCount} consecutive download failures)`,
-        providerName,
-      );
-      // Also blacklist the hash itself if we have one
-      for (const h of excludeHashes) {
-        addToBlacklist(h, `Bridge-detected dead hash (from ${info.name})`, providerName);
-      }
-
-      // 3. Clear the dead flag from the bridge
-      bridge.clearDeadTorrent(torrentId);
-
-      // 4. Search for a replacement (excluding the dead hash)
-      try {
-        const ok = await tryReaddViaIndexer(info.name, undefined, excludeHashes);
-        if (ok) {
-          summary.replaced++;
-          console.log(`[${new Date().toISOString()}][dead-scan] replacement found for bridge-dead torrent`, { name: info.name });
-        } else {
-          console.warn(`[${new Date().toISOString()}][dead-scan] no replacement found for bridge-dead torrent`, { name: info.name });
-        }
-      } catch (e: any) {
-        console.warn(`[${new Date().toISOString()}][dead-scan] replacement search failed for bridge-dead torrent`, {
-          name: info.name,
-          err: e?.message,
-        });
-      }
+      const reason = `Bridge-detected dead (${info.failureCount} consecutive download failures)`;
+      addToBlacklist(info.name, reason, providerName);
+      for (const h of excludeHashes) addToBlacklist(h, reason, providerName);
     }
   }
 
@@ -473,7 +520,10 @@ export function startDeadScanner() {
 
   const intervalMs = Math.max(60, config.deadScanIntervalSeconds || 600) * 1000;
   console.log(`[${new Date().toISOString()}][dead-scan] starting`, { everySeconds: Math.round(intervalMs / 1000) });
+  let running = false;
   const run = async () => {
+    if (running) return;   // A long scan must not overlap the next one
+    running = true;
     try {
       const isStreaming = await isAnyMediaServerStreaming();
       const bridgeEntries = [...getActiveBridges().entries()];
@@ -500,6 +550,8 @@ export function startDeadScanner() {
       await scanDeadOnce();
     } catch (e: any) {
       console.error(`[${new Date().toISOString()}][dead-scan] error`, e?.message || String(e));
+    } finally {
+      running = false;
     }
   };
   run();

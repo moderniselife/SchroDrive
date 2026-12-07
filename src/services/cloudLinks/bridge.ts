@@ -256,17 +256,19 @@ const bridgeDepth1Promise = new Promise<void>((resolve) => {
  * @param timeoutMs Maximum time to wait (default: 5 minutes)
  */
 export function waitForBridgeReady(timeoutMs = 5 * 60 * 1000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     bridgeDepth1Promise,
     new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         console.warn(`[${new Date().toISOString()}]${LOG_PREFIX} Bridge ready timeout after ${timeoutMs}ms — mounting anyway`);
         resolve();
       }, timeoutMs);
       // Don't prevent process exit
       if (typeof timer === 'object' && 'unref' in timer) (timer as NodeJS.Timeout).unref();
     }),
-  ]);
+  // Otherwise the timeout still fires, and warns, long after the bridge was ready
+  ]).finally(() => clearTimeout(timer));
 }
 
 /**

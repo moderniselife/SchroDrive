@@ -146,6 +146,16 @@ function getBaseUrl(): string {
 // ===========================================================================
 
 /**
+ * TorBox reports `progress` as a fraction (0-1), while the rest of SchröDrive
+ * works in percent (0-100). Without this, a finished download reads as "1%".
+ */
+export function torboxProgressPercent(item: any): number {
+  if (item?.download_finished === true) return 100;
+  const progress = typeof item?.progress === 'number' ? item.progress : 0;
+  return progress <= 1 ? progress * 100 : Math.min(progress, 100);
+}
+
+/**
  * Debrid provider implementation for TorBox.
  *
  * Wraps all TorBox-specific API interactions behind the standard
@@ -844,7 +854,7 @@ export class TorBoxProvider implements DebridProvider {
       name: t.name || '',
       filename: t.name,
       status: t.download_state || t.status || '',
-      progress: typeof t.progress === 'number' ? t.progress : 0,
+      progress: torboxProgressPercent(t),
       bytes: typeof t.size === 'number' ? t.size : 0,
       files: Array.isArray(t.files)
         ? t.files.map((f: any) => ({
@@ -874,7 +884,7 @@ export class TorBoxProvider implements DebridProvider {
       url: d.download_url,
       size: typeof d.size === 'number' ? d.size : 0,
       status: d.download_state || d.status || '',
-      progress: typeof d.progress === 'number' ? d.progress : 0,
+      progress: torboxProgressPercent(d),
       type,
       raw: d,
     }));

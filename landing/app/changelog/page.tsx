@@ -34,6 +34,17 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.12.3',
+    date: '2026-12-07',
+    emoji: '🛟',
+    tagline: 'dead scanner safety, Real-Debrid playback under rate limits',
+    changes: [
+      { category: 'Fixed', text: 'Dead scanner no longer removes healthy torrents: TorBox progress, rate limits and slow downloads are handled correctly' },
+      { category: 'Fixed', text: 'A torrent with failing links is only deleted after a replacement has been added' },
+      { category: 'Fixed', text: 'Real-Debrid files stay playable while file listing is rate limited' },
+    ],
+  },
+  {
     version: 'v0.12.2',
     date: '2026-12-07',
     emoji: '🔧',

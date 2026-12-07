@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.12.3] - 2026-12-07
+*Status: dead scanner safety, Real-Debrid playback under rate limits*
+
+### Fixed 🐛
+- **TorBox downloads deleted and re-added every scan** (`src/providers/torbox.ts`): TorBox reports progress as 0-1, so finished downloads looked stuck at 1%
+- **Healthy torrents flagged dead** (`src/services/webdavBridge.ts`): rate limits, outages and network errors no longer count, a successful play resets the count, and counts stored by older versions are discarded
+- **Torrents deleted with no replacement** (`src/services/deadScanner.ts`): a torrent with failing links is only deleted once a replacement has been added
+- **Slow downloads restarted** (`src/services/deadScanner.ts`): only downloads whose progress has stopped count as stalled
+- **Duplicate torrents** (`src/services/deadScanner.ts`): the scanner no longer adds a hash the account already holds, and scans no longer overlap
+- **Real-Debrid files unplayable while rate limited** (`src/services/webdavBridge.ts`): file lists are stored, playback requests are not refused during a backoff, and an unknown list is no longer shown as an empty folder
+- **Missing fallback video** (`Dockerfile`): `assets/` is now part of the image
+- **False "Bridge ready timeout" warning** (`src/services/cloudLinks/bridge.ts`)
+
 ### Version [0.12.2] - 2026-12-07
 *Status: debrid mount fix, external WebDAV and cloud-links reliability*
 

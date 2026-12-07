@@ -35,8 +35,10 @@ import {
   removeDeadTorrent as removeDeadTorrentFromDb,
   getAllDeadTorrents,
   getDeadTorrent,
+  getCacheEntry,
+  setCacheEntry,
 } from "../core/db";
-import { UnplayableTorrentError } from "../core/errors";
+import { UnplayableTorrentError, TransientResolutionError, isTransientResolutionFailure } from "../core/errors";
 import {
   classifyTorrent,
   isMediaView,
@@ -134,6 +136,10 @@ export interface DeadTorrentInfo {
  * the hash, and queue a replacement search.
  */
 const DEAD_TORRENT_THRESHOLD = 10;
+const LEGACY_FAILURE_REASON = "Download resolution failed after retries";
+const LINK_FAILURE_REASON = "Provider returned no download link";
+/** How long a fetched file list is kept in the database. */
+const FILE_LIST_STORE_MS = 30 * 24 * 60 * 60 * 1000;
 /** Dead torrent flags auto-expire after this TTL (6 hours). Gives providers time to process/seed. */
 const DEAD_TORRENT_TTL_MS = 6 * 60 * 60 * 1000;
 /** Suppress repetitive dead torrent log warnings — max once per 60s per torrent. */
@@ -199,6 +205,21 @@ function logError(provider: string, message: string, data?: Record<string, unkno
 // Retry Utility
 // ===========================================================================
 
+/** When each provider was last asked for a link during a rate-limit backoff. */
+const lastPlaybackSlot = new Map<string, number>();
+const PLAYBACK_SPACING_MS = 2000;
+
+/**
+ * A backoff is usually caused by bulk file listing, and lasts a minute or more.
+ * Someone pressing play is one request, so let it through, spaced out.
+ */
+export async function playbackSlot(provider: string): Promise<void> {
+  const now = Date.now();
+  const at = Math.max(now, (lastPlaybackSlot.get(provider) ?? 0) + PLAYBACK_SPACING_MS);
+  lastPlaybackSlot.set(provider, at);
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
+
 /**
  * Retries an async operation with exponential backoff.
  * Used to handle transient provider errors (423 Locked, 429 Rate Limit,
@@ -218,14 +239,17 @@ async function retryWithBackoff<T>(
   label: string,
 ): Promise<T | null> {
   let lastError: string | null = null;
+  let transient: TransientResolutionError | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const result = await fn();
       if (result !== null) return result;
       lastError = "returned null";
+      transient = null;
     } catch (err: any) {
       lastError = err?.message || String(err);
+      transient = err instanceof TransientResolutionError ? err : null;
       if (err instanceof UnplayableTorrentError || err?.name === "UnplayableTorrentError") {
         throw err;
       }
@@ -239,6 +263,7 @@ async function retryWithBackoff<T>(
   }
 
   logError("retry", `${label} failed after ${maxRetries + 1} attempts: ${lastError}`);
+  if (transient) throw transient;
   return null;
 }
 
@@ -753,8 +778,7 @@ async function resolveRDDownloadUrl(torrentId: string, linkIndex: number): Promi
   const isRotated = downloadToken !== config.rdAccessToken;
 
   if (rateLimiter.isRateLimited(providerName) && !isRotated) {
-    logWarn(providerName, `Rate limited, cannot resolve download URL for torrent ${torrentId}`);
-    return null;
+    await playbackSlot(providerName);
   }
 
   await rateLimiter.throttle(providerName);
@@ -795,6 +819,7 @@ async function resolveRDDownloadUrl(torrentId: string, linkIndex: number): Promi
 
     return downloadUrl;
   } catch (err: any) {
+    if (err instanceof UnplayableTorrentError) throw err;
     const errorMsg = err?.message || String(err);
     const status = err?.response?.status;
     const isRotated = downloadToken !== config.rdAccessToken;
@@ -812,6 +837,7 @@ async function resolveRDDownloadUrl(torrentId: string, linkIndex: number): Promi
       tokenRotator.markTokenLimited(providerName, downloadToken, `${status} ${err?.response?.statusText || 'limit'}`, duration);
     }
     logError(providerName, `Failed to resolve download URL for torrent ${torrentId}`, { error: errorMsg });
+    if (isTransientResolutionFailure(err)) throw new TransientResolutionError(errorMsg);
     return null;
   }
 }
@@ -895,8 +921,7 @@ async function resolveTBDownloadUrl(torrentId: string, fileId: string): Promise<
   const isRotated = downloadToken !== config.torboxApiKey;
 
   if (rateLimiter.isRateLimited(providerName) && !isRotated) {
-    logWarn(providerName, `Rate limited, cannot resolve download URL for torrent ${torrentId}`);
-    return null;
+    await playbackSlot(providerName);
   }
 
   await rateLimiter.throttle(providerName);
@@ -941,6 +966,7 @@ async function resolveTBDownloadUrl(torrentId: string, fileId: string): Promise<
     logError(providerName, `Failed to resolve download URL for torrent ${torrentId}, file ${fileId}`, {
       error: errorMsg,
     });
+    if (isTransientResolutionFailure(err)) throw new TransientResolutionError(errorMsg);
     return null;
   }
 }
@@ -1010,6 +1036,13 @@ export class WebDAVBridge {
       let restored = 0;
       for (const record of records) {
         if (record.provider !== this.provider) continue;
+
+        // Older versions counted rate limits and outages as torrent failures and
+        // never reset the count, so those unflagged counts cannot be trusted.
+        if (!record.flaggedAt && record.lastError === LEGACY_FAILURE_REASON) {
+          try { removeDeadTorrentFromDb(record.torrentKey); } catch {}
+          continue;
+        }
 
         this.torrentFailures.set(record.torrentKey, record.failureCount);
 
@@ -1279,6 +1312,7 @@ export class WebDAVBridge {
 
       if (!fileName) {
         let files = await this.getFilesForTorrent(dir);
+        if (this.filesUnknown(files, res)) return;
 
         // Apply "only show biggest file" for movies category
         if (view === 'movies' && files.length > 1) {
@@ -1309,6 +1343,7 @@ export class WebDAVBridge {
 
       // Single file stat within a category/torrent
       const files = await this.getFilesForTorrent(dir);
+      if (this.filesUnknown(files, res)) return;
       const relativePath = fileName.replace(/^\/+|\/+$/g, "");
       const file = files.find((f) => f.name === relativePath ||
         webDavRelativeFilePath(dir.name, f.name) === relativePath);
@@ -1369,6 +1404,7 @@ export class WebDAVBridge {
     // Torrent directory listing (legacy)
     if (!fileName) {
       const files = await this.getFilesForTorrent(dir);
+      if (this.filesUnknown(files, res)) return;
       const responses: string[] = [];
 
       // Include the directory itself
@@ -1393,6 +1429,7 @@ export class WebDAVBridge {
 
     // Single file stat (legacy)
     const files = await this.getFilesForTorrent(dir);
+    if (this.filesUnknown(files, res)) return;
     const relativePath = fileName.replace(/^\/+|\/+$/g, "");
     const file = files.find((f) => f.name === relativePath ||
       webDavRelativeFilePath(dir.name, f.name) === relativePath);
@@ -1489,6 +1526,7 @@ export class WebDAVBridge {
     }
 
     const files = await this.getFilesForTorrent(dir);
+    if (this.filesUnknown(files, res)) return;
     const file = files.find((f) => f.name === fileName ||
       webDavRelativeFilePath(dir.name, f.name) === fileName);
 
@@ -1547,6 +1585,7 @@ export class WebDAVBridge {
     }
 
     const files = await this.getFilesForTorrent(dir);
+    if (this.filesUnknown(files, res)) return;
     const file = files.find((f) => f.name === fileName ||
       webDavRelativeFilePath(dir.name, f.name) === fileName);
 
@@ -1651,6 +1690,16 @@ export class WebDAVBridge {
     const cached = this.cache.getTorrentInfo(dir.id);
     if (cached) return cached;
 
+    // A completed torrent's files never change (a re-add gets a new ID), so
+    // asking again after every cache expiry or restart only burns the API limit
+    const storeKey = `files:${this.provider}:${dir.id}`;
+    const stored = getCacheEntry(storeKey);
+    if (stored) {
+      const storedFiles = JSON.parse(stored) as VirtualFile[];
+      this.cache.setTorrentInfo(dir.id, storedFiles);
+      return storedFiles;
+    }
+
     let files: VirtualFile[] = [];
 
     try {
@@ -1673,8 +1722,25 @@ export class WebDAVBridge {
       }
     }
 
-    this.cache.setTorrentInfo(dir.id, files);
+    if (files.length > 0) {
+      setCacheEntry(storeKey, JSON.stringify(files), Date.now() + FILE_LIST_STORE_MS);
+    }
+    // An empty answer caused by a rate limit must not be remembered
+    if (files.length > 0 || !rateLimiter.isRateLimited(this.provider)) {
+      this.cache.setTorrentInfo(dir.id, files);
+    }
     return files;
+  }
+
+  /**
+   * Answers 503 when the file list is unknown because of a rate limit. An empty
+   * folder would tell Plex the files are gone.
+   */
+  private filesUnknown(files: VirtualFile[], res: Response): boolean {
+    if (files.length > 0 || !rateLimiter.isRateLimited(this.provider)) return false;
+    res.setHeader("Retry-After", "30");
+    res.status(503).send("File list temporarily unavailable (provider rate limit)");
+    return true;
   }
 
 
@@ -1734,6 +1800,13 @@ export class WebDAVBridge {
     }
   }
 
+  /** A working download means earlier failures were not consecutive. */
+  private resetFailures(torrentId: string): void {
+    if (this.torrentFailures.delete(torrentId)) {
+      try { removeDeadTorrentFromDb(torrentId); } catch {}
+    }
+  }
+
   private async resolveDownloadUrl(dir: VirtualDirectory, file: VirtualFile): Promise<string | null> {
     // Check if the torrent is already flagged as dead
     if (this.deadTorrents.has(dir.id)) {
@@ -1762,11 +1835,12 @@ export class WebDAVBridge {
     const cached = this.cache.getDownloadUrl(cacheKey);
     if (cached) {
       // Fresh cache hit — reset failure counter for this torrent
-      this.torrentFailures.delete(dir.id);
+      this.resetFailures(dir.id);
       return cached;
     }
 
     const label = `${this.provider}:${dir.name}/${file.name}`;
+    let transient = false;
 
     try {
       const url = await retryWithBackoff(
@@ -1795,7 +1869,7 @@ export class WebDAVBridge {
       if (url) {
         this.cache.setDownloadUrl(cacheKey, url);
         // Successful resolution — reset failure counter
-        this.torrentFailures.delete(dir.id);
+        this.resetFailures(dir.id);
         return url;
       }
     } catch (err: any) {
@@ -1813,7 +1887,11 @@ export class WebDAVBridge {
         }
         return null;
       }
-      logError(this.provider, `Unexpected error during download URL resolution: ${err?.message || String(err)}`);
+      if (err instanceof TransientResolutionError) {
+        transient = true;
+      } else {
+        logError(this.provider, `Unexpected error during download URL resolution: ${err?.message || String(err)}`);
+      }
     }
 
     // Fresh resolution failed — try stale cache ("serve stale while locked")
@@ -1823,6 +1901,9 @@ export class WebDAVBridge {
       // Don't increment failure counter for stale hits — the file is still serving
       return staleUrl;
     }
+
+    // A rate limit or outage is not the torrent's fault
+    if (transient || rateLimiter.isRateLimited(this.provider)) return null;
 
     // Total failure — no fresh URL, no stale URL. Track for dead torrent detection.
     const currentFailures = (this.torrentFailures.get(dir.id) ?? 0) + 1;
@@ -1837,7 +1918,7 @@ export class WebDAVBridge {
         dir.originalName || dir.name,
         currentFailures,
         undefined,
-        `Download resolution failed after retries`,
+        LINK_FAILURE_REASON,
       );
     } catch (dbErr: any) {
       // Non-critical — in-memory tracking still works

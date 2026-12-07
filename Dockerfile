@@ -52,6 +52,9 @@ COPY --from=web-build /app/web/node_modules ./web/node_modules
 # Keep the small, frequently changing backend artifact last.
 COPY --from=build /app/dist ./dist
 
+# Fallback video served when a file cannot be fetched
+COPY assets ./assets
+
 # Copy entrypoint script
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
