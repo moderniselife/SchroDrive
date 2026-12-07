@@ -1323,6 +1323,8 @@ Mount third-party WebDAV servers as read-only FUSE filesystems alongside your de
 > Set `skipOrganiser: true` (the default) for WebDAV shares that are already sorted into proper media folders. Only set it to `false` for unsorted dumps that need the organiser to classify content.
 
 > [!WARNING]
+> **Mount `webdav.json` from a folder outside the `/data` volume** (e.g. `./webdav.json:/config-files/webdav.json:ro` with `WEBDAV_MOUNTS_FILE=/config-files/webdav.json`, or the `/config` folder as in the example compose). Because the mount folder is shared with the host (`rshared`), a single file bound into the `/data` volume is copied back onto the host and doubles on every container start; after a dozen restarts the container won't start ("no space left on device" while mounting) and the whole host slows down. `schrodrive doctor` checks for this.
+
 > **Never commit `webdav.json` to git** — it contains credentials. The file is already in `.gitignore`.
 
 ## 🐳 Docker Compose

@@ -202,6 +202,26 @@ function webdavConfigChecks(): Check[] {
   }
 }
 
+/**
+ * Mounts stacked on the same path. With the mount folder shared to the host
+ * (rshared), a single file bind-mounted into a Docker volume (e.g.
+ * ./webdav.json:/data/webdav.json) is copied back onto the host and doubles on
+ * every container start: 8,192 copies after 13 restarts, until the kernel's
+ * mount limit stops the container starting and the whole host slows down.
+ */
+export function stackedMountCheck(mountinfo: string): Check[] {
+  const counts = new Map<string, number>();
+  for (const line of mountinfo.split("\n")) {
+    const point = line.split(" ")[4];
+    if (point) counts.set(point, (counts.get(point) ?? 0) + 1);
+  }
+  const stacked = [...counts].filter(([, n]) => n >= 8).sort((a, b) => b[1] - a[1]);
+  if (!stacked.length) return [];
+  const [worst, n] = stacked[0];
+  return [fail("Mount table", `${worst} is mounted ${n} times (${stacked.length} path(s) stacked); it doubles on every restart`,
+    "Bind config files into a folder outside the /data volume (e.g. ./webdav.json:/config-files/webdav.json:ro with WEBDAV_MOUNTS_FILE), then on the host run: sudo sh -c 'for p in $(awk \'{print $5}\' /proc/self/mountinfo | sort | uniq -d | grep json); do while umount \"$p\"; do :; done; done'")];
+}
+
 /** Real-Debrid torrents packed into one archive (unplayable), as seen by the mounts so far. */
 export function archiveCheck(archived: Map<string, string>): Check[] {
   if (archived.size === 0) return [];
@@ -220,6 +240,7 @@ export async function runDoctor(): Promise<Check[]> {
     providerChecks().catch((e) => [fail("Providers", `check failed: ${e?.message}`)]),
     tmdbCheck().then((c) => [c]),
     Promise.resolve(archiveCheck(archivedRDTorrents())),
+    fs.promises.readFile("/proc/self/mountinfo", "utf8").then(stackedMountCheck, () => []),
   ]);
   return groups.flat();
 }

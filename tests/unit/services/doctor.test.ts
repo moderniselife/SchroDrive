@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test, it } from 'bun:test';
 import { accountCheck, daysLeft, plexSettingsChecks, webdavOptionChecks, formatDoctor } from '../../../src/services/doctor';
 
 const NOW = Date.UTC(2026, 11, 7);
@@ -35,5 +35,17 @@ describe('doctor', () => {
     expect(text.split('\n')[0]).toBe('[FAIL] B: broken');
     expect(text).toContain('-> do this');
     expect(text).toContain('1 problem(s), 0 warning(s)');
+  });
+});
+
+describe('stacked mounts', () => {
+  it('flags a file mounted again and again', async () => {
+    const { stackedMountCheck } = await import('../../../src/services/doctor');
+    const line = (p: string) => `1 2 0:1 / ${p} ro - ext4 /dev/x rw`;
+    const many = Array.from({ length: 16 }, () => line('/data/webdav.json')).join('\n');
+    const c = stackedMountCheck([line('/'), line('/data'), many].join('\n'));
+    expect(c[0].status).toBe('fail');
+    expect(c[0].summary).toContain('/data/webdav.json is mounted 16 times');
+    expect(stackedMountCheck([line('/'), line('/data')].join('\n'))).toEqual([]);
   });
 });

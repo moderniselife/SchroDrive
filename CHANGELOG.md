@@ -38,6 +38,9 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 - **Overlapping background jobs**: organizer, Seerr poller, Seerr recovery and mount checks no longer start on top of a slow previous run
 - **AllDebrid bridge port** clashed with Jackett (9117); it now defaults to 9128
 
+- **Doctor spots stacked mounts**: a config file bound into the `/data` volume next to the shared mount folder doubles on the host with every restart (16,384 copies on one server, until the container couldn't start). The doctor now flags it and the README explains the safe layout
+- **Doctor and pre-warm read `webdav.json` from `WEBDAV_MOUNTS_FILE`** instead of assuming `DATA_DIR`
+
 ### Security 🔒
 - `GET /api/config` returned every token and API key in plain text, and the API allowed every origin. Credentials are now masked, masked values are ignored on save, and cross-origin access is off unless `CORS_ORIGINS` allows it
 
