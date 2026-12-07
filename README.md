@@ -883,6 +883,7 @@ labels:
 | `MOUNT_VFS_READ_CHUNK_SIZE` | `32M` | VFS read chunk size |
 | `MOUNT_VFS_READ_CHUNK_SIZE_LIMIT` | `off` | VFS read chunk size limit |
 | `MOUNT_VFS_CACHE_MAX_AGE` | `720h` | VFS cache max age |
+| `CACHE_SPOT_CHECKS` | `5` | Random titles per library the warm-up test-reads each pass; a file that can't be read gets its folder rescanned by Plex so it shows as unavailable (or its replacement appears) instead of failing on Play. `0` turns it off |
 | `CACHE_WARM_ENABLED` | `true` | Pre-read the start and end of what Plex shows in On Deck and Recently Added, so those titles start instantly (needs `PLEX_URL`, `PLEX_TOKEN` and a VFS cache) |
 | `PLEX_REFRESH_ON_MOUNT` | `true` | Ask Plex to rescan once all mounts are healthy after startup or an outage, so files it marked unavailable come back |
 | `WEBDAV_BRIDGE_VERBOSE` | `false` | Log every request the debrid bridges serve (a Plex scan makes hundreds a minute) |

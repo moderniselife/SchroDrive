@@ -16,6 +16,7 @@ import * as path from "path";
 import axios from "axios";
 import { config } from "../core/config";
 import { getPlexViewers } from "../integrations/plexUsers";
+import { repairPlexFile } from "./plexRepair";
 
 /** How often to look for titles to warm. */
 export const CACHE_WARM_INTERVAL_MS = Number(process.env.CACHE_WARM_INTERVAL_MS) || 20 * 60 * 1000;
@@ -122,6 +123,7 @@ export async function plexWarmCandidates(): Promise<string[]> {
   const decks = await Promise.allSettled(viewers.map((v) => viewerOnDeck(v.token)));
   const deckLists = decks.map((d) => (d.status === "fulfilled" ? d.value : []));
   const watching = deckLists.filter((d) => d.length).length;
+  status.viewersWithOnDeck = watching;
   if (watching) console.log(`[${new Date().toISOString()}][cache-warm] On Deck from ${watching} of ${viewers.length} Plex user(s)`);
 
   // Plex's global recently-added list groups TV into seasons, which have no
@@ -153,16 +155,85 @@ export async function warmFile(file: string): Promise<void> {
   }
 }
 
-/** One warming pass. Returns how many files were warmed. */
+/** A read that never finishes (hung mount) must not stall the warmer forever. */
+export const WARM_FILE_TIMEOUT_MS = 3 * 60 * 1000;
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    p.finally(() => clearTimeout(timer)),
+    new Promise<T>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })), ms); }),
+  ]);
+}
+
+/**
+ * Errors that mean the file itself can't be read (gone, or the source returns
+ * an error for it), as opposed to slowness. Only these trigger a Plex repair.
+ */
+export function isUnreadable(err: any): boolean {
+  return ["ENOENT", "EIO", "ENXIO", "ESTALE"].includes(err?.code);
+}
+
+export interface WarmStatus {
+  lastPassAt: string | null;
+  warmed: number;
+  checked: number;
+  failed: number;
+  repaired: number;
+  viewersWithOnDeck: number;
+}
+const status: WarmStatus = { lastPassAt: null, warmed: 0, checked: 0, failed: 0, repaired: 0, viewersWithOnDeck: 0 };
+
+/** Results of the most recent warm-up pass. */
+export function getWarmStatus(): WarmStatus {
+  return { ...status };
+}
+
+/** Reads a little from the start and middle of a file: does it play at all? */
+export async function checkFile(file: string): Promise<void> {
+  const fh = await fs.promises.open(file, "r");
+  try {
+    const { size } = await fh.stat();
+    const buf = Buffer.alloc(256 * 1024);
+    await fh.read(buf, 0, buf.length, 0);
+    if (size > 2 * buf.length) await fh.read(buf, 0, buf.length, Math.floor(size / 2));
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Random titles from each movie/show library, to spot-check over time. */
+export async function plexSpotCheckCandidates(perSection = Number(process.env.CACHE_SPOT_CHECKS) || 5): Promise<string[]> {
+  if (perSection <= 0) return [];
+  const sections = await plexDirectories("/library/sections").catch(() => []);
+  const lists = await Promise.allSettled(sections
+    .filter((s: any) => s?.type === "movie" || s?.type === "show")
+    .map((s: any) => plexGet(`/library/sections/${s.key}/all?type=${s.type === "movie" ? 1 : 4}&sort=random&X-Plex-Container-Start=0&X-Plex-Container-Size=${perSection}`)));
+  return lists.flatMap((l) => (l.status === "fulfilled" ? filesFromPlexItems(l.value, true) : []));
+}
+
+/**
+ * One pass: warm what is likely to be played next, then spot-check a few
+ * random titles. A file that can't be read gets its folder rescanned by Plex
+ * (see plexRepair.ts). Returns how many files were warmed.
+ */
 export async function warmOnce(
   candidates: () => Promise<string[]> = plexWarmCandidates,
   toLocal: (p: string) => string | null = (p) => plexPathToLocal(p),
   warm: (f: string) => Promise<void> = warmFile,
   now = () => Date.now(),
+  spotChecks: () => Promise<string[]> = plexSpotCheckCandidates,
+  check: (f: string) => Promise<void> = checkFile,
+  repair: (plexFile: string, reason: string) => Promise<boolean> = (f, r) => repairPlexFile(f, r),
 ): Promise<number> {
   if (running) return 0;
   running = true;
-  let warmed = 0;
+  let warmed = 0, checked = 0, failed = 0, repaired = 0;
+  const onFailure = async (plexFile: string, local: string, err: any, what: string) => {
+    failed++;
+    console.warn(`[${new Date().toISOString()}][cache-warm] could not ${what} ${path.basename(local)}: ${err?.code || err?.message}`);
+    if (isUnreadable(err) && await repair(plexFile, err.code)) repaired++;
+  };
   try {
     const files = await candidates();
     for (const plexFile of files) {
@@ -172,12 +243,25 @@ export async function warmOnce(
       const local = toLocal(plexFile);
       if (!local) continue; // not on a SchroDrive mount (local disk etc.)
       try {
-        await warm(local);
+        await withTimeout(warm(local), WARM_FILE_TIMEOUT_MS);
         warmedAt.set(plexFile, now());
         warmed++;
       } catch (err: any) {
-        // Unavailable right now (dead link, rate limit); try again next pass
-        console.warn(`[${new Date().toISOString()}][cache-warm] could not warm ${path.basename(local)}: ${err?.code || err?.message}`);
+        await onFailure(plexFile, local, err, "warm");
+      }
+    }
+    for (const plexFile of await spotChecks().catch(() => [])) {
+      const local = toLocal(plexFile);
+      if (!local) {
+        // Plex lists it but it's not on any mount: gone at the source
+        await onFailure(plexFile, plexFile, Object.assign(new Error("not found"), { code: "ENOENT" }), "check");
+        continue;
+      }
+      try {
+        await withTimeout(check(local), WARM_FILE_TIMEOUT_MS);
+        checked++;
+      } catch (err: any) {
+        await onFailure(plexFile, local, err, "check");
       }
     }
   } catch (err: any) {
@@ -185,7 +269,10 @@ export async function warmOnce(
   } finally {
     running = false;
   }
-  if (warmed) console.log(`[${new Date().toISOString()}][cache-warm] warmed ${warmed} file(s) Plex is likely to play next`);
+  Object.assign(status, { lastPassAt: new Date(now()).toISOString(), warmed, checked, failed, repaired });
+  if (warmed || checked || failed) {
+    console.log(`[${new Date().toISOString()}][cache-warm] warmed ${warmed}, spot-checked ${checked} random title(s), ${failed} unreadable${repaired ? ` (${repaired} sent to Plex to rescan)` : ""}`);
+  }
   return warmed;
 }
 
