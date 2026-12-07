@@ -620,6 +620,16 @@ class BridgeCache {
     return count;
   }
 
+  /** Drops a download URL, fresh and stale (the CDN rejected it). */
+  forgetDownloadUrl(key: string): void {
+    this.downloadUrlCache.delete(key);
+    this.staleDownloadUrls.delete(key);
+    this.urlCheckedAt.delete(key);
+  }
+
+  /** Last time a cached URL was confirmed to work, keyed like the URL cache. */
+  readonly urlCheckedAt: Map<string, number> = new Map();
+
   /** Clears all cached data. */
   clear(): void {
     this.torrentListCache = null;
@@ -1003,6 +1013,24 @@ async function resolveTBDownloadUrl(torrentId: string, fileId: string): Promise<
  * // rclone can now mount http://localhost:9115 as a WebDAV remote
  * ```
  */
+/** How long a working download link is trusted before it is checked again. */
+export const URL_RECHECK_MS = Number(process.env.WEBDAV_URL_RECHECK_S || 900) * 1000;
+
+/**
+ * Asks the CDN for the first byte of a download link. "dead" only for answers
+ * that mean the link itself is gone (401/403/404/410); anything else,
+ * including timeouts, counts as "ok" so a slow CDN never drops a good link.
+ */
+export async function probeDownloadUrl(url: string, timeoutMs = 5000): Promise<"ok" | "dead"> {
+  try {
+    const res = await fetch(url, { headers: { Range: "bytes=0-0" }, redirect: "follow", signal: AbortSignal.timeout(timeoutMs) });
+    try { await res.body?.cancel(); } catch { /* ignore */ }
+    return [401, 403, 404, 410].includes(res.status) ? "dead" : "ok";
+  } catch {
+    return "ok";
+  }
+}
+
 /** True for requests from an rclone mount or for a byte range of the file. */
 export function isRangeOrMountRead(req: { headers: Record<string, any> }): boolean {
   const ua = String(req.headers["user-agent"] || "").toLowerCase();
@@ -1878,7 +1906,7 @@ export class WebDAVBridge {
 
     const cacheKey = `${dir.id}:${file.id}`;
     const cached = this.cache.getDownloadUrl(cacheKey);
-    if (cached) {
+    if (cached && await this.cachedUrlStillWorks(cacheKey, cached)) {
       // Fresh cache hit — reset failure counter for this torrent
       this.resetFailures(dir.id);
       return cached;
@@ -1913,6 +1941,7 @@ export class WebDAVBridge {
 
       if (url) {
         this.cache.setDownloadUrl(cacheKey, url);
+        this.cache.urlCheckedAt.set(cacheKey, Date.now());
         // Successful resolution — reset failure counter
         this.resetFailures(dir.id);
         return url;
@@ -1974,6 +2003,26 @@ export class WebDAVBridge {
     }
 
     return null;
+  }
+
+  /**
+   * Providers can expire or revoke a download link before our cache does.
+   * Handing out a dead link fails every read of that file until the cache
+   * expires (hours), so a link that hasn't been confirmed for a while gets
+   * a one-byte check first. Only a clear rejection drops it: a timeout or
+   * network blip keeps the link, since the CDN may just be slow.
+   */
+  private async cachedUrlStillWorks(cacheKey: string, url: string): Promise<boolean> {
+    const checkedAt = this.cache.urlCheckedAt.get(cacheKey) ?? 0;
+    if (Date.now() - checkedAt < URL_RECHECK_MS) return true;
+    const status = await probeDownloadUrl(url);
+    if (status === "dead") {
+      logWarn(this.provider, `Cached download link no longer works; fetching a new one`);
+      this.cache.forgetDownloadUrl(cacheKey);
+      return false;
+    }
+    this.cache.urlCheckedAt.set(cacheKey, Date.now());
+    return true;
   }
 
   // -------------------------------------------------------------------------
