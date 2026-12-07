@@ -2038,6 +2038,9 @@ export class WebDAVBridge {
             noteArchivedTorrent(dir.id, dir.name);
             deleteCacheEntry(`files:${this.provider}:${dir.id}`);
             this.cache.forgetTorrentInfo(dir.id);
+            // rclone and Plex still have the old listing; tell them to re-read
+            this.listingChangedAt = Date.now();
+            try { this.onListingChanged?.(); } catch { /* best effort */ }
           }
           this.flagTorrentAsDead(dir, err.message || 'Unplayable torrent');
         }
