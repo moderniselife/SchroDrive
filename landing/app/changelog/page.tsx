@@ -34,6 +34,15 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.14.2',
+    date: '2026-12-08',
+    emoji: '🚦',
+    tagline: 'busy WebDAV servers no longer cause "not found"',
+    changes: [
+      { category: 'Fixed', text: 'External WebDAV mounts keep at most 8 requests open and retry a "429 Too Many Requests" up to 10 times, so a busy server no longer makes Plex think files are missing' },
+    ],
+  },
+  {
     version: 'v0.14.1',
     date: '2026-12-08',
     emoji: '🧘',
