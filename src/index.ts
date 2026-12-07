@@ -34,6 +34,15 @@ program
       console.error(`[${new Date().toISOString()}][serve] Database initialisation failed (non-fatal): ${err?.message}`);
     }
 
+    // One stray error in a background job must not take every mount down
+    // with it: Plex would then mark every file unavailable. Log and carry on.
+    process.on("unhandledRejection", (reason: any) => {
+      console.error(`[${new Date().toISOString()}][serve] Unhandled error in a background task (kept running):`, reason?.stack || reason);
+    });
+    process.on("uncaughtException", (err: any) => {
+      console.error(`[${new Date().toISOString()}][serve] Uncaught error (kept running):`, err?.stack || err);
+    });
+
     // Register graceful shutdown handlers
     let providerReconciliationWorker: ProviderReconciliationWorker | undefined;
     let shuttingDown = false;
