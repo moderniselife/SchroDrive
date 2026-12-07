@@ -16,6 +16,8 @@
  * @module server
  */
 
+import { getWarmStatus } from "./services/cacheWarmer";
+import { recentRepairs } from "./services/plexRepair";
 import { runDoctor, formatDoctor } from "./services/doctor";
 import { checkUpdateSafety } from "./services/updateGuard";
 import express from "express";
@@ -75,6 +77,11 @@ export function startServer() {
     const checks = await runDoctor();
     if (req.query.format === "text") return res.type("text/plain").send(formatDoctor(checks) + "\n");
     res.json({ ok: !checks.some((c) => c.status === "fail"), checks });
+  });
+
+  /** GET /api/playback — warm-up results and recently unreadable files. */
+  app.get("/api/playback", async (_req, res) => {
+    res.json({ ok: true, warm: getWarmStatus(), repairs: recentRepairs(), update: await checkUpdateSafety() });
   });
 
   app.get("/api/update-safe", async (_req, res) => {
