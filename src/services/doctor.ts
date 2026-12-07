@@ -14,6 +14,7 @@ import axios from "axios";
 import { config } from "../core/config";
 import { getConfiguredMountReadiness, getExternalWebdavStatus, getBridgeStatuses, rcloneCacheDir } from "./mount";
 import { plexAutoUpdateWarning } from "./plexHeal";
+import { archivedRDTorrents } from "../core/rdLinks";
 import { plexPathToLocal } from "./cacheWarmer";
 
 export type CheckStatus = "ok" | "warn" | "fail";
@@ -201,6 +202,14 @@ function webdavConfigChecks(): Check[] {
   }
 }
 
+/** Real-Debrid torrents packed into one archive (unplayable), as seen by the mounts so far. */
+export function archiveCheck(archived: Map<string, string>): Check[] {
+  if (archived.size === 0) return [];
+  const names = [...archived.values()].slice(0, 5).join(", ");
+  return [warn("Real-Debrid", `${archived.size} torrent(s) were packed into a .rar by Real-Debrid and can't be streamed: ${names}${archived.size > 5 ? ", …" : ""}`,
+    "Delete them in Real-Debrid and add the release again (or a single-season/episode release); SchroDrive hides them meanwhile")];
+}
+
 /** Runs every check. */
 export async function runDoctor(): Promise<Check[]> {
   const groups = await Promise.all([
@@ -210,6 +219,7 @@ export async function runDoctor(): Promise<Check[]> {
     plexChecks().catch((e) => [fail("Plex", `check failed: ${e?.message}`)]),
     providerChecks().catch((e) => [fail("Providers", `check failed: ${e?.message}`)]),
     tmdbCheck().then((c) => [c]),
+    Promise.resolve(archiveCheck(archivedRDTorrents())),
   ]);
   return groups.flat();
 }

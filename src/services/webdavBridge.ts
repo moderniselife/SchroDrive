@@ -38,6 +38,7 @@ import {
   getCacheEntry,
   setCacheEntry,
 } from "../core/db";
+import { listableRDFiles, rdLinkMismatch } from "../core/rdLinks";
 import { UnplayableTorrentError, TransientResolutionError, isTransientResolutionFailure } from "../core/errors";
 import {
   classifyTorrent,
@@ -753,29 +754,28 @@ async function fetchRDTorrentFiles(torrentId: string): Promise<VirtualFile[]> {
     // The links[] array maps 1:1 to selected files (files with selected === 1)
     // IMPORTANT: Only include files that have a corresponding link.
     // If links.length < selectedFiles.length, RD didn't cache all files.
-    const selectedFiles = files.filter((f) => f.selected === 1);
-    let linkIdx = 0;
+    const mapped = await listableRDFiles(torrentId, String(res?.data?.filename || torrentId), files, links, async (link) => {
+      await rateLimiter.throttle(providerName);
+      const params = new URLSearchParams();
+      params.set("link", link);
+      const r = await axiosIPv4.post(`${base}/unrestrict/check`, params, {
+        headers: { ...rdHeaders(), "Content-Type": "application/x-www-form-urlencoded" },
+        timeout: 20000,
+      });
+      rateLimiter.recordSuccess(providerName);
+      return r.data || {};
+    }, (msg) => logWarn(providerName, msg));
 
-    const result: VirtualFile[] = [];
-    for (const f of selectedFiles) {
-      if (linkIdx >= links.length) {
-        // No more links available — remaining files can't be downloaded
-        logWarn(providerName, `Torrent ${torrentId}: ${selectedFiles.length} selected files but only ${links.length} link(s) — skipping ${selectedFiles.length - linkIdx} file(s)`);
-        break;
-      }
-
+    return mapped.map(({ file: f, linkIndex }) => {
       const pathParts = String(f.path || '').split('/').filter(Boolean);
       const fileName = pathParts[pathParts.length - 1] || `file_${f.id}`;
-
-      result.push({
+      return {
         id: String(f.id),
         name: sanitiseName(fileName),
         size: typeof f.bytes === 'number' ? f.bytes : 0,
-        linkIndex: linkIdx,
-      });
-      linkIdx++;
-    }
-    return result;
+        linkIndex,
+      };
+    });
   } catch (err: any) {
     const errorMsg = err?.message || String(err);
     if (rateLimiter.isRateLimitError(err) || err?.response?.status === 429) {
@@ -794,7 +794,7 @@ async function fetchRDTorrentFiles(torrentId: string): Promise<VirtualFile[]> {
  * @param linkIndex - The index into the torrent's `links[]` array.
  * @returns The direct download URL, or null on failure.
  */
-async function resolveRDDownloadUrl(torrentId: string, linkIndex: number): Promise<string | null> {
+async function resolveRDDownloadUrl(torrentId: string, linkIndex: number, expected?: { name?: string; size?: number }): Promise<string | null> {
   const providerName = "realdebrid";
 
   const downloadToken = tokenRotator.getDownloadToken(providerName) || config.rdAccessToken;
@@ -838,6 +838,11 @@ async function resolveRDDownloadUrl(torrentId: string, linkIndex: number): Promi
     if (!downloadUrl) {
       logError(providerName, `Unrestrict returned no download URL for torrent ${torrentId}, link ${linkIndex}`);
       return null;
+    }
+    const mismatch = rdLinkMismatch(expected?.name, expected?.size, unrestrictRes?.data || {});
+    if (mismatch) {
+      // An archive means the whole torrent is unusable; a wrong-sized file is one bad mapping
+      throw new UnplayableTorrentError(mismatch.includes("archive") ? mismatch : `per-file: ${mismatch}`);
     }
 
     return downloadUrl;
@@ -1960,7 +1965,7 @@ export class WebDAVBridge {
             if (typeof file.linkIndex !== "number") {
               throw new UnplayableTorrentError(`No link index for file ${file.name} in torrent ${dir.name}`);
             }
-            return resolveRDDownloadUrl(dir.id, file.linkIndex);
+            return resolveRDDownloadUrl(dir.id, file.linkIndex, { name: file.name, size: file.size });
           } else {
             return resolveTBDownloadUrl(dir.id, file.id);
           }
@@ -1982,7 +1987,7 @@ export class WebDAVBridge {
         // Distinguish between per-file issues and whole-torrent issues.
         // Link index out-of-range is a per-file problem (stale link mapping) —
         // don't kill the entire torrent because of one bad file in a 200-file pack.
-        const isLinkIndexError = err.message?.includes('out of range');
+        const isLinkIndexError = err.message?.includes('out of range') || err.message?.startsWith('per-file:');
         if (isLinkIndexError) {
           logWarn(this.provider, `Per-file error (not flagging torrent as dead): ${err.message}`);
           // Return null for THIS file — it'll serve the error video.
