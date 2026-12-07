@@ -37,8 +37,9 @@ import {
   getDeadTorrent,
   getCacheEntry,
   setCacheEntry,
+  deleteCacheEntry,
 } from "../core/db";
-import { listableRDFiles, rdLinkMismatch } from "../core/rdLinks";
+import { listableRDFiles, rdLinkMismatch, noteArchivedTorrent } from "../core/rdLinks";
 import { UnplayableTorrentError, TransientResolutionError, isTransientResolutionFailure } from "../core/errors";
 import {
   classifyTorrent,
@@ -536,6 +537,10 @@ class BridgeCache {
    * @param torrentId - The torrent identifier.
    * @param files - The virtual file listing to cache.
    */
+  forgetTorrentInfo(torrentId: string): void {
+    this.torrentInfoCache.delete(torrentId);
+  }
+
   setTorrentInfo(torrentId: string, files: VirtualFile[]): void {
     if (files && files.length > 0) {
       this.staleTorrentInfo.set(torrentId, files);
@@ -2027,6 +2032,13 @@ export class WebDAVBridge {
           // Return null for THIS file — it'll serve the error video.
           // But the rest of the torrent's files remain playable.
         } else {
+          if (err.message?.includes('one archive')) {
+            // A file list stored before archives were detected still maps the
+            // archive to the first episode; forget it so the folder empties
+            noteArchivedTorrent(dir.id, dir.name);
+            deleteCacheEntry(`files:${this.provider}:${dir.id}`);
+            this.cache.forgetTorrentInfo(dir.id);
+          }
           this.flagTorrentAsDead(dir, err.message || 'Unplayable torrent');
         }
         return null;

@@ -824,6 +824,15 @@ export function setCacheEntry(key: string, data: string, expiresAt: number): voi
  * @param key - The cache key to look up.
  * @returns The cached data string, or `null` if not found or expired.
  */
+/** Removes a cached response. */
+export function deleteCacheEntry(key: string): void {
+  try {
+    getDb().prepare('DELETE FROM response_cache WHERE cache_key = ?').run(key);
+  } catch (err: any) {
+    console.error(`[${new Date().toISOString()}][db] deleteCacheEntry error: ${err?.message}`);
+  }
+}
+
 export function getCacheEntry(key: string): string | null {
   try {
     const database = getDb();
