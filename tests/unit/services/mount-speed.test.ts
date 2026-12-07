@@ -50,12 +50,18 @@ describe('listing changes', () => {
 
 describe('debrid mount flags', () => {
   test('use a persistent cache in the data folder and keep ownership', () => {
-    Object.assign(config, { mountOptions: '', dataDir: '/data', mountUid: 1000, mountGid: 1000, mountVfsCacheMode: 'full' });
+    Object.assign(config, { mountOptions: '', dataDir: '/data', mountCacheDir: '', mountUid: 1000, mountGid: 1000, mountVfsCacheMode: 'full' });
     const flags = debridMountFlags('rd:');
     expect(flags).toContain(`--cache-dir=${rcloneCacheDir('rd:')}`);
     expect(rcloneCacheDir('rd:')).toBe('/data/rclone-cache/rd');
     expect(flags).toContain('--uid');
     expect(flags).toContain('--vfs-cache-mode=full');
+  });
+
+  test('MOUNT_CACHE_DIR moves the cache to another disk', () => {
+    Object.assign(config, { mountOptions: '', dataDir: '/data', mountCacheDir: '/big/cache' });
+    expect(debridMountFlags('rd:')).toContain('--cache-dir=/big/cache/rd');
+    expect(rcloneCacheDir('webdav-971188:')).toBe('/big/cache/webdav-971188');
   });
 
   test('a cache dir in the user options wins', () => {

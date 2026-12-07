@@ -99,6 +99,7 @@ export const CONFIG_SCHEMA = {
   MOUNT_VFS_READ_CHUNK_SIZE: { type: "string", default: "32M", category: "mounts", label: "VFS Read Chunk Size" },
   MOUNT_VFS_READ_CHUNK_SIZE_LIMIT: { type: "string", default: "off", category: "mounts", label: "VFS Read Chunk Size Limit" },
   MOUNT_VFS_CACHE_MAX_AGE: { type: "string", default: "720h", category: "mounts", label: "VFS Cache Max Age" },
+  MOUNT_CACHE_DIR: { type: "string", default: "", category: "mounts", label: "Cache Folder" },
   MOUNT_VFS_CACHE_MAX_SIZE: { type: "string", default: "50G", category: "mounts", label: "VFS Cache Max Size" },
 
   // Dead Scanner

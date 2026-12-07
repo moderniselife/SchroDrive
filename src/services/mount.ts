@@ -936,7 +936,8 @@ async function testRemote(remote: string, cfgPath: string): Promise<boolean> {
  */
 /** Persistent rclone VFS cache for one mount, kept with the app data so it survives restarts. */
 export function rcloneCacheDir(remote: string): string {
-  return path.resolve(config.dataDir, "rclone-cache", remote.replace(/[:/\\]+/g, "") || "default");
+  const root = (config.mountCacheDir || "").trim() || path.join(config.dataDir, "rclone-cache");
+  return path.resolve(root, remote.replace(/[:/\\]+/g, "") || "default");
 }
 
 /** True when the user's own flags already include the named rclone option. */

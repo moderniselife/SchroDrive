@@ -191,6 +191,8 @@ export const config = {
   mountVfsReadChunkSizeLimit: process.env.MOUNT_VFS_READ_CHUNK_SIZE_LIMIT || "off",
   mountVfsCacheMaxAge: process.env.MOUNT_VFS_CACHE_MAX_AGE || "720h",
   mountVfsCacheMaxSize: process.env.MOUNT_VFS_CACHE_MAX_SIZE || "50G",
+  /** Where rclone keeps cached file data (one folder per mount). Defaults to <DATA_DIR>/rclone-cache. */
+  mountCacheDir: process.env.MOUNT_CACHE_DIR || "",
   // Dead scanner
   deadScanIntervalSeconds: asNumber(process.env.DEAD_SCAN_INTERVAL_S, 600),
   deadIdleMinutes: asNumber(process.env.DEAD_IDLE_MIN, 120),
