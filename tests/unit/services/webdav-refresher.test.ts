@@ -33,3 +33,16 @@ describe('WebDAV listing refresher', () => {
     expect(refreshed).toEqual(['', 'movies', 'tvs']);
   });
 });
+
+describe('changes at the source', () => {
+  test('a folder whose contents changed is reported once', async () => {
+    const t2: Record<string, string[]> = { ...tree };
+    const changed: string[] = [];
+    await sweepOnce(
+      { name: 't', mountPath: '/m', onChanged: (rel) => changed.push(rel),
+        refreshDir: async (rel) => { if (rel === 'tvs/Bluey') t2['/m/tvs/Bluey'] = ['Season 1', 'Season 2']; return true; } },
+      { perSec: 0, readdir: async (p: string) => (t2[p] || []).map((name) => ({ name, isDirectory: () => !name.includes('.txt') })) as any },
+    );
+    expect(changed).toEqual(['tvs/Bluey']);
+  });
+});

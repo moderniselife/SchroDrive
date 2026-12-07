@@ -30,6 +30,7 @@ import { waitForBridgeReady } from "./cloudLinks/bridge";
 import { sleep, nonOverlapping } from "../core/utils";
 import { requestPlexHeal, checkPlexLibrarySettings } from "./plexHeal";
 import { cancelPlexScans } from "../integrations/plex";
+import { rescanLocalFolder } from "./plexRepair";
 import { startWebdavRefresher, type RefreshTarget } from "./webdavRefresher";
 
 // ===========================================================================
@@ -1185,9 +1186,14 @@ export async function mountVirtualDrive(): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | null = null;
     bridge.onListingChanged = () => {
       if (timer) return;
-      timer = setTimeout(() => {
+      timer = setTimeout(async () => {
         timer = null;
-        void refreshRcloneVfs(providerName);
+        await refreshRcloneVfs(providerName).catch(() => false);
+        // Torrents were added or removed: have Plex look at this provider's
+        // folders now rather than at its next periodic scan
+        for (const view of ["movies", "shows", "anime"]) {
+          void rescanLocalFolder(path.join(config.mountBase, providerName, view), `${providerName} torrents changed`);
+        }
       }, 5000);
     };
   }
@@ -1596,6 +1602,8 @@ export async function mountVirtualDrive(): Promise<void> {
             name: entry.name,
             mountPath,
             refreshDir: (rel) => rcloneVfsRefresh(rcName, rcPort, `webdav-${mountName}:`, rel),
+            // Something was added, upgraded or removed at the source: let Plex see it now
+            onChanged: (rel) => void rescanLocalFolder(path.join(mountPath, rel), `WebDAV "${entry.name}" folder changed`),
           });
         } else {
           spawn(config.rclonePath, wdArgs, { stdio: 'inherit' });

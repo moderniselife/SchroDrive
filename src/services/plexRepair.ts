@@ -83,6 +83,63 @@ export async function repairPlexFile(
   }
 }
 
+/**
+ * Where Plex sees a path on SchroDrive's mounts. Plex usually reaches the
+ * mounts under another prefix (e.g. /all/home/me/schrodrive/...), so this
+ * matches the mount-relative path against the end of each library folder.
+ */
+export function localToPlexPath(localPath: string, sections: SectionLocations[], mountBase: string): string | null {
+  const base = mountBase.replace(/\/+$/, "");
+  if (localPath !== base && !localPath.startsWith(base + "/")) return null;
+  const parts = localPath.slice(base.length + 1).split("/").filter(Boolean);
+  let best: string | null = null;
+  let bestLen = 0;
+  for (const s of sections) {
+    for (const loc of s.paths) {
+      const root = loc.replace(/\/+$/, "");
+      for (let k = parts.length; k >= 1; k--) {
+        const prefix = parts.slice(0, k).join("/");
+        if (root === prefix || root.endsWith("/" + prefix)) {
+          if (k > bestLen) { bestLen = k; best = [root, ...parts.slice(k)].join("/"); }
+          break;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Asks Plex to rescan one folder given as a path on SchroDrive's mounts
+ * (something there was added, removed or replaced). Each folder at most once
+ * per cooldownMs. Never throws.
+ */
+export async function rescanLocalFolder(
+  localFolder: string,
+  reason: string,
+  cooldownMs = 10 * 60 * 1000,
+  now = Date.now(),
+  request: (url: string) => Promise<unknown> = (url) => axios.get(url, { headers: { "X-Plex-Token": config.plexToken }, timeout: 10000 }),
+  sections: (now: number) => Promise<SectionLocations[]> = plexSections,
+): Promise<boolean> {
+  try {
+    if (!config.plexUrl || !config.plexToken) return false;
+    const all = await sections(now);
+    const plexFolder = localToPlexPath(localFolder, all, config.mountBase);
+    if (!plexFolder) return false;
+    const key = sectionForPath(plexFolder, all);
+    if (!key) return false;
+    const last = lastAsked.get(plexFolder);
+    if (last && now - last < cooldownMs) return false;
+    lastAsked.set(plexFolder, now);
+    await request(`${config.plexUrl.replace(/\/$/, "")}/library/sections/${key}/refresh?path=${encodeURIComponent(plexFolder)}`);
+    console.log(`[${new Date(now).toISOString()}][plex-repair] ${reason}: asked Plex to rescan ${plexFolder}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The most recent unreadable files, newest first. */
 export function recentRepairs(): RepairRecord[] {
   return [...recent];

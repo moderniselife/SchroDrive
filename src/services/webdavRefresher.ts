@@ -22,6 +22,8 @@ export interface RefreshTarget {
   mountPath: string;
   /** Asks rclone to re-read one folder (path relative to the mount, "" = root). */
   refreshDir: (rel: string) => Promise<boolean>;
+  /** Called with a folder (relative) whose contents changed at the source. */
+  onChanged?: (rel: string) => void;
 }
 
 export const REFRESH_PER_SEC = Number(process.env.WEBDAV_REFRESH_PER_SEC ?? 2);
@@ -31,6 +33,9 @@ export const MAX_DEPTH = Number(process.env.WEBDAV_REFRESH_MAX_DEPTH) || 5;
 const SWEEP_PAUSE_MS = 30 * 60 * 1000;
 
 type Readdir = (p: string) => Promise<fs.Dirent[]>;
+
+/** A listing as one comparable string. */
+const names = (entries: fs.Dirent[]) => entries.map((e) => e.name).sort().join("\n");
 
 /**
  * One full sweep: refresh a folder, then list it (now fresh, from cache) to
@@ -51,18 +56,27 @@ export async function sweepOnce(
     if (opts.shouldStop?.()) break;
     const { rel, depth } = queue.shift()!;
     const started = Date.now();
+    const dir = path.join(target.mountPath, rel);
+    // The cached listing before the refresh, to tell whether anything changed
+    const before = target.onChanged ? await readdir(dir).then(names, () => null) : null;
+    let ok = false;
     try {
-      if (await target.refreshDir(rel)) refreshed++;
+      ok = await target.refreshDir(rel);
+      if (ok) refreshed++;
     } catch {
       // Server busy or folder gone; the next sweep tries again
     }
-    if (depth < maxDepth) {
-      try {
-        const entries = await readdir(path.join(target.mountPath, rel));
-        for (const e of entries) if (e.isDirectory()) queue.push({ rel: rel ? `${rel}/${e.name}` : e.name, depth: depth + 1 });
-      } catch {
-        // Unreadable right now; skip its subfolders this sweep
+    let after: fs.Dirent[] | null = null;
+    try {
+      after = await readdir(dir);
+      if (depth < maxDepth) {
+        for (const e of after) if (e.isDirectory()) queue.push({ rel: rel ? `${rel}/${e.name}` : e.name, depth: depth + 1 });
       }
+    } catch {
+      // Unreadable right now; skip its subfolders this sweep
+    }
+    if (ok && before && after && before !== names(after)) {
+      try { target.onChanged?.(rel); } catch { /* best effort */ }
     }
     const spent = Date.now() - started;
     if (gap > spent) await wait(gap - spent);

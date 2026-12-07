@@ -3,8 +3,8 @@ import { config } from '../../../src/core/config';
 import { repairPlexFile, resetPlexRepair, sectionForPath, recentRepairs, REPAIR_COOLDOWN_MS } from '../../../src/services/plexRepair';
 import { warmOnce, resetCacheWarmer, getWarmStatus, isUnreadable } from '../../../src/services/cacheWarmer';
 
-const saved = { url: config.plexUrl, token: config.plexToken };
-afterEach(() => { resetPlexRepair(); resetCacheWarmer(); Object.assign(config, { plexUrl: saved.url, plexToken: saved.token }); });
+const saved = { url: config.plexUrl, token: config.plexToken, base: config.mountBase };
+afterEach(() => { resetPlexRepair(); resetCacheWarmer(); Object.assign(config, { plexUrl: saved.url, plexToken: saved.token, mountBase: saved.base }); });
 const sections = async () => [
   { key: '1', paths: ['/all/sd/webdav/971188/movies', '/all/sd/realdebrid/movies'] },
   { key: '11', paths: ['/all/sd/webdav/971188/tvs'] },
@@ -50,5 +50,26 @@ describe('warm-up spot checks', () => {
     expect(n).toBe(1);
     expect(repaired).toEqual(['/p/gone.mkv', '/p/broken.mkv', '/p/notmounted.mkv']);
     expect(getWarmStatus()).toMatchObject({ warmed: 1, checked: 1, failed: 3, repaired: 3 });
+  });
+});
+
+import { localToPlexPath, rescanLocalFolder } from '../../../src/services/plexRepair';
+describe('mount paths as Plex sees them', () => {
+  const secs = [{ key: '1', paths: ['/all/home/joe/schrodrive/webdav/971188/movies', '/all/home/joe/schrodrive/realdebrid/movies'] }, { key: '11', paths: ['/all/home/joe/schrodrive/webdav/971188/tvs'] }];
+  test('maps through a different prefix', () => {
+    expect(localToPlexPath('/mnt/schrodrive/webdav/971188/tvs/Bluey/Season 1', secs, '/mnt/schrodrive')).toBe('/all/home/joe/schrodrive/webdav/971188/tvs/Bluey/Season 1');
+    expect(localToPlexPath('/mnt/schrodrive/realdebrid/movies', secs, '/mnt/schrodrive')).toBe('/all/home/joe/schrodrive/realdebrid/movies');
+    expect(localToPlexPath('/mnt/schrodrive/torbox/shows/X', secs, '/mnt/schrodrive')).toBeNull();
+    expect(localToPlexPath('/elsewhere/x', secs, '/mnt/schrodrive')).toBeNull();
+  });
+
+  test('a changed folder is rescanned once per cooldown', async () => {
+    Object.assign(config, { plexUrl: 'http://plex:32400', plexToken: 't', mountBase: '/mnt/schrodrive' });
+    const urls: string[] = [];
+    const req = async (u: string) => { urls.push(u); };
+    const s = async () => secs;
+    expect(await rescanLocalFolder('/mnt/schrodrive/webdav/971188/tvs/Bluey', 'changed', 600_000, 1, req, s)).toBe(true);
+    expect(await rescanLocalFolder('/mnt/schrodrive/webdav/971188/tvs/Bluey', 'changed', 600_000, 2, req, s)).toBe(false);
+    expect(urls).toEqual(['http://plex:32400/library/sections/11/refresh?path=%2Fall%2Fhome%2Fjoe%2Fschrodrive%2Fwebdav%2F971188%2Ftvs%2FBluey']);
   });
 });
