@@ -685,11 +685,11 @@ $ curl -s -o /dev/null -w "%{http_code}" http://localhost:3000
 const TROUBLESHOOTING = [
   {
     problem: 'Lots of titles show "Unavailable" in Plex',
-    answer: 'Plex scanned while a mount was missing (a restart or reboot). Nothing was deleted: once the mounts are back, SchröDrive asks Plex to rescan and they return. Turn off "Update my library automatically" to stop it recurring.',
+    answer: 'Plex scanned while a mount was missing (a restart or reboot). Nothing was deleted: once the mounts are back, SchröDrive finds the items Plex marked unavailable and rescans just their folders (it also checks every six hours). Turn off "Update my library automatically" to stop it recurring.',
   },
   {
     problem: 'A title takes a long time to start the first time',
-    answer: 'The first play has to fetch the start and end of the file from the provider. Later plays come from the cache. Titles on deck and the newest additions are warmed ahead of time; check MOUNT_CACHE_DIR has room.',
+    answer: 'The first play has to fetch the start and end of the file from the source. Titles on deck and the newest additions are warmed ahead of time, and CACHE_PREWARM caches the start of every movie and each show\'s first episode in the background (watch its progress on the Health page). Give the cache room: MOUNT_CACHE_DIR on a big disk and a generous vfs-cache-max-size.',
   },
   {
     problem: 'An upgraded or replaced episode won\'t play',
@@ -698,6 +698,14 @@ const TROUBLESHOOTING = [
   {
     problem: 'The WebDAV log shows 429 Too Many Requests',
     answer: 'The server is rate limiting. Lower "tpslimit" in that mount\'s mountOptions, or WEBDAV_REFRESH_PER_SEC.',
+  },
+  {
+    problem: 'A Real-Debrid season pack shows one episode, or none',
+    answer: 'Real-Debrid sometimes packs a whole torrent into a single .rar, which can\'t be streamed. SchröDrive hides those packs and names them in doctor; delete them in Real-Debrid and add a different release.',
+  },
+  {
+    problem: 'SchröDrive won\'t start: "no space left on device" while mounting',
+    answer: 'A config file bound into the /data volume (e.g. ./webdav.json:/data/webdav.json) gets copied back onto the host and doubles on every restart until the kernel\'s mount limit is hit. Bind config files into a separate folder (e.g. /config-files) and reboot the host to clear the copies; doctor warns about it before it gets that far.',
   },
   {
     problem: 'Torrents keep being added again',

@@ -34,6 +34,14 @@ export async function requestPlexHeal(reason: string, now = Date.now(), refresh:
   return true;
 }
 
+export interface HealStatus { at: string | null; items: number; folders: number; full: boolean }
+const healStatus: HealStatus = { at: null, items: 0, folders: 0, full: false };
+
+/** What the last recovery check found: items Plex marked unavailable and folders rescanned. */
+export function getHealStatus(): HealStatus {
+  return { ...healStatus };
+}
+
 /** More unavailable folders than this and the whole library is rescanned instead. */
 export const HEAL_MAX_FOLDERS = 300;
 const PAGE_SIZE = 1000;
@@ -115,6 +123,7 @@ export async function healUnavailable(
     }
   }
   const ts = new Date().toISOString();
+  Object.assign(healStatus, { at: ts, items: found.items, folders, full: full > 0 });
   if (found.items === 0) console.log(`[${ts}][plex-heal] Nothing in Plex is marked unavailable; no rescan needed`);
   else console.log(`[${ts}][plex-heal] ${found.items} unavailable item(s): rescanning ${folders} folder(s)${full ? ` and ${full} whole librar${full === 1 ? "y" : "ies"}` : ""}`);
   return { folders, sections: found.sections.size, items: found.items, full: full > 0 };
@@ -148,6 +157,20 @@ export async function checkPlexLibrarySettings(): Promise<void> {
   } catch {
     // Plex unreachable or not the owner token; nothing to advise
   }
+}
+
+/**
+ * Checks every few hours too: Plex's own scheduled scans can still catch a
+ * mount mid-remount. Only runs when every mount is working, since a rescan
+ * of a missing mount would mark more files unavailable, not fewer.
+ */
+export function schedulePeriodicHeal(mountsHealthy: () => Promise<boolean>, everyMs = 6 * 60 * 60 * 1000): void {
+  if (!plexHealEnabled()) return;
+  setInterval(async () => {
+    try {
+      if (await mountsHealthy()) await requestPlexHeal("periodic check");
+    } catch { /* next time */ }
+  }, everyMs);
 }
 
 /** Test hook. */

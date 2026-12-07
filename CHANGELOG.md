@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.14.1] - 2026-12-08
+*Status: steadier background work, faster starts for big files*
+
+### Added ✨
+- **Recovery checks every six hours** (`src/services/plexHeal.ts`), not only after restarts, while every debrid and WebDAV mount works; the Health page shows how many items Plex marks unavailable
+- **Doctor reports TorBox downloads stuck for days** (added over two days ago and never finished)
+- **The update guard says what Plex is scanning** ("Plex is busy: Scanning Shows, 34%")
+
+### Changed ⚡
+- **Warm-ups cache about 30 seconds of each title** (16–96 MB by bitrate) instead of a fixed 16 MB, which was under two seconds of a 4K remux, so high-bitrate titles don't stall right after starting
+- **The WebDAV refresher keeps up to four folders in flight** (`WEBDAV_REFRESH_CONCURRENCY`): one at a time, a source taking ~3 s per listing needed more than a day to sweep 40,000 folders
+- **Real-Debrid packs named like movies move to shows sooner**: the files of movie-named torrents nobody has opened are fetched in the background
+
+### Fixed 🐛
+- **Background pollers piled up**: the *arr bridge status and mount polls, the watchlist poller and the Seerr sync no longer start on top of a slow previous run
+- **Fresh Real-Debrid links failed their first read**: RD's local CDN node answers 503 for a few seconds while it fetches a file it doesn't hold yet (2 of 10 random files in a test). The bridge now waits for the link to serve (up to ~10 s, checked with a one-byte read) before handing it to rclone
+- **Archived Real-Debrid packs came back**: after an archive was detected, an empty answer from RD restored the old (broken) file list from the stale copy. Both copies are now dropped
+- **Pre-warm could stall or use a lot of memory**: hung reads time out after 3 minutes, failed titles don't count against the cache budget, and listing the library keeps only what's needed
+
 ### Version [0.14.0] - 2026-12-08
 *Status: playback you can trust: every user warmed, self-healing library, safer API*
 

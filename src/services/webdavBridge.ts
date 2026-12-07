@@ -541,6 +541,8 @@ class BridgeCache {
    */
   forgetTorrentInfo(torrentId: string): void {
     this.torrentInfoCache.delete(torrentId);
+    // The stale copy too, or an empty answer would bring the old list back
+    this.staleTorrentInfo.delete(torrentId);
   }
 
   setTorrentInfo(torrentId: string, files: VirtualFile[]): void {
@@ -1078,6 +1080,32 @@ export async function probeDownloadUrl(url: string, timeoutMs = 5000): Promise<"
   }
 }
 
+/**
+ * Waits while a fresh download link answers 503/429. Real-Debrid's local CDN
+ * node (syd2-4 for Sydney) answers 503 for a few seconds while it fetches a
+ * file it doesn't hold yet; handing that link to rclone straight away makes
+ * the first read fail. A one-byte check from the same city costs ~50 ms.
+ */
+export async function waitUntilServing(
+  url: string,
+  tries = 8,
+  gapMs = 1500,
+  check: (u: string) => Promise<number> = async (u) => {
+    const res = await fetch(u, { headers: { Range: "bytes=0-0" }, redirect: "follow", signal: AbortSignal.timeout(5000) });
+    try { await res.body?.cancel(); } catch { /* ignore */ }
+    return res.status;
+  },
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<boolean> {
+  for (let i = 0; i < tries; i++) {
+    let status = 0;
+    try { status = await check(url); } catch { return true; } // can't tell; let rclone try
+    if (status !== 503 && status !== 429) return true;
+    if (i < tries - 1) await wait(gapMs);
+  }
+  return false;
+}
+
 /** True for requests from an rclone mount or for a byte range of the file. */
 export function isRangeOrMountRead(req: { headers: Record<string, any> }): boolean {
   const ua = String(req.headers["user-agent"] || "").toLowerCase();
@@ -1584,6 +1612,36 @@ export class WebDAVBridge {
     return dirs.filter((d) => this.categoryOf(d) === view);
   }
 
+  private learningCategories = false;
+
+  /**
+   * Fetches the file lists of torrents that look like movies by name but whose
+   * files aren't known yet, so packs named like movies move to their right
+   * category without waiting for someone to open them. A few per listing,
+   * in the background; each list is stored for good once fetched.
+   */
+  private async learnPackCategories(dirs: VirtualDirectory[], max = 10): Promise<void> {
+    if (this.learningCategories) return;
+    this.learningCategories = true;
+    try {
+      let n = 0;
+      for (const d of dirs) {
+        if (n >= max || rateLimiter.isRateLimited(this.provider)) break;
+        if ((d.files && d.files.length) || this.categoryMemo.has(d.id)) continue;
+        if (classifyTorrent(d.originalName || d.name) !== 'movies') continue;
+        if (this.cache.getTorrentInfo(d.id) || getCacheEntry(`files:${this.provider}:${d.id}`)) {
+          this.categoryOf(d);
+          continue;
+        }
+        n++;
+        await this.getFilesForTorrent(d).catch(() => []);
+        this.categoryOf(d);
+      }
+    } finally {
+      this.learningCategories = false;
+    }
+  }
+
   /**
    * A torrent's category. Real-Debrid listings carry no file names, so a pack
    * named just "BoJack Horseman" looks like a movie (and the movies view shows
@@ -1813,6 +1871,7 @@ export class WebDAVBridge {
     this.cache.setTorrentList(dirs);
     this.lastRefresh = new Date().toISOString();
     this.noteListing(dirs);
+    void this.learnPackCategories(dirs);
     return dirs;
   }
 
@@ -2026,6 +2085,10 @@ export class WebDAVBridge {
       );
 
       if (url) {
+        // A fresh Real-Debrid link can answer 503 while its CDN node fetches the file
+        if (this.provider === "realdebrid" && !(await waitUntilServing(url))) {
+          logWarn(this.provider, `Download link for ${file.name} still answers 503 after ~10 s; passing it on anyway`);
+        }
         this.cache.setDownloadUrl(cacheKey, url);
         this.cache.urlCheckedAt.set(cacheKey, Date.now());
         // Successful resolution — reset failure counter

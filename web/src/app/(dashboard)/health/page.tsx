@@ -11,6 +11,7 @@ interface Check { area: string; status: "ok" | "warn" | "fail"; summary: string;
 interface Repair { at: string; file: string; reason: string; rescanned: boolean }
 interface Playback {
   warm: { lastPassAt: string | null; warmed: number; checked: number; failed: number; repaired: number; viewersWithOnDeck: number }
+  heal?: { at: string | null; items: number; folders: number; full: boolean }
   prewarm?: { scope: string; total: number; done: number; failed: number; pausedForSpace: boolean; pausedForPlayback?: boolean; lastFile: string | null }
   repairs: Repair[]
   update: { safe: boolean; reason: string }
@@ -107,6 +108,9 @@ export default function HealthPage() {
                 <dt className="text-muted-foreground">Couldn&apos;t be read</dt><dd className="text-right font-medium">{playback.warm.failed}</dd>
                 <dt className="text-muted-foreground">Sent to Plex to rescan</dt><dd className="text-right font-medium">{playback.warm.repaired}</dd>
                 <dt className="text-muted-foreground">Users with something on deck</dt><dd className="text-right font-medium">{playback.warm.viewersWithOnDeck}</dd>
+                {playback.heal?.at ? (<>
+                  <dt className="text-muted-foreground">Unavailable in Plex at last check</dt><dd className="text-right font-medium">{playback.heal.items.toLocaleString()}{playback.heal.items ? ` (${playback.heal.folders} folders rescanned)` : ""}</dd>
+                </>) : null}
               </dl>
             ) : <Skeleton className="h-28 w-full" />}
             {playback?.prewarm && playback.prewarm.scope !== "off" && playback.prewarm.total > 0 ? (

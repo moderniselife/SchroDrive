@@ -40,3 +40,15 @@ describe('cached download links', () => {
     expect(await b.cachedUrlStillWorks('t:2', `${base}/gone`)).toBe(true);
   });
 });
+
+describe('fresh Real-Debrid links that are still warming up', () => {
+  test('are held back while the CDN answers 503', async () => {
+    const { waitUntilServing } = await import('../../../src/services/webdavBridge');
+    const answers = [503, 503, 206];
+    const waits: number[] = [];
+    expect(await waitUntilServing('u', 8, 1500, async () => answers.shift()!, async (ms) => { waits.push(ms); })).toBe(true);
+    expect(waits).toEqual([1500, 1500]);
+    expect(await waitUntilServing('u', 3, 10, async () => 503, async () => {})).toBe(false);
+    expect(await waitUntilServing('u', 3, 10, async () => { throw new Error('net'); }, async () => {})).toBe(true);
+  });
+});

@@ -17,7 +17,7 @@ describe('WebDAV listing refresher', () => {
     const waits: number[] = [];
     const n = await sweepOnce(
       { name: 't', mountPath: '/m', refreshDir: async (rel) => { refreshed.push(rel); return true; } },
-      { perSec: 4, readdir, wait: async (ms) => { waits.push(ms); } },
+      { perSec: 4, readdir, wait: async (ms) => { waits.push(ms); await new Promise((r) => setTimeout(r, ms)); }, concurrency: 1 },
     );
     expect(refreshed).toEqual(['', 'movies', 'tvs', 'movies/Up (2009)', 'tvs/Bluey', 'tvs/Bluey/Season 1']);
     expect(n).toBe(6);
@@ -28,7 +28,7 @@ describe('WebDAV listing refresher', () => {
     const refreshed: string[] = [];
     await sweepOnce(
       { name: 't', mountPath: '/m', refreshDir: async (rel) => { refreshed.push(rel); if (rel === 'movies') throw new Error('429'); return true; } },
-      { perSec: 0, maxDepth: 1, readdir },
+      { perSec: 0, maxDepth: 1, readdir, concurrency: 1 },
     );
     expect(refreshed).toEqual(['', 'movies', 'tvs']);
   });
@@ -44,5 +44,18 @@ describe('changes at the source', () => {
       { perSec: 0, readdir: async (p: string) => (t2[p] || []).map((name) => ({ name, isDirectory: () => !name.includes('.txt') })) as any },
     );
     expect(changed).toEqual(['tvs/Bluey']);
+  });
+});
+
+describe('refresher concurrency', () => {
+  test('keeps several slow folders in flight and still reads every one', async () => {
+    let inFlight = 0, peak = 0; const refreshed: string[] = [];
+    const n = await sweepOnce(
+      { name: 't', mountPath: '/m', refreshDir: async (rel) => { inFlight++; peak = Math.max(peak, inFlight); await new Promise((r) => setTimeout(r, 30)); inFlight--; refreshed.push(rel); return true; } },
+      { perSec: 0, readdir, concurrency: 3 },
+    );
+    expect(n).toBe(6);
+    expect(refreshed.sort()).toEqual(['', 'movies', 'movies/Up (2009)', 'tvs', 'tvs/Bluey', 'tvs/Bluey/Season 1']);
+    expect(peak).toBeGreaterThan(1);
   });
 });

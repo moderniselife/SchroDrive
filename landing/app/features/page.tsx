@@ -69,10 +69,10 @@ const providers: DebridProvider[] = [
 
 const playbackFeatures: { icon: LucideIcon; title: string; description: string }[] = [
   { icon: Zap, title: 'Warm-up for everyone', description: 'Every Plex user\'s On Deck, the next episode and the newest titles are read ahead, so they start from the local cache in under a second.' },
-  { icon: HardDrive, title: 'Persistent file cache', description: 'Whatever has been read once is kept on disk across restarts. Put it on your biggest drive with MOUNT_CACHE_DIR.' },
+  { icon: HardDrive, title: 'Every title starts fast', description: 'The start of every movie and each show\'s first episode is cached in the background, newest first, so even a title nobody has played starts from local disk. It pauses while anyone is watching.' },
   { icon: ShieldCheck, title: 'Self-checking library', description: 'Random titles are test-read in the background; a file that can\'t be read has its folder rescanned so Plex shows the truth.' },
   { icon: RefreshCw, title: 'Changes reach Plex at once', description: 'Upgraded, added or removed files on WebDAV and debrid are spotted and Plex rescans just those folders.' },
-  { icon: RotateCcw, title: 'Survives restarts', description: 'Plex scans are paused while mounts restart, rescanned afterwards, and Watchtower waits while anyone is watching.' },
+  { icon: RotateCcw, title: 'Survives restarts', description: 'Plex scans are paused while mounts restart, only the folders Plex marked unavailable are rescanned afterwards, the database is backed up daily, and Watchtower waits while anyone is watching.' },
   { icon: Activity, title: 'schrodrive doctor', description: 'One command checks mounts, cache, Plex settings, every debrid account\'s premium and keys, and says what to fix.' },
 ];
 

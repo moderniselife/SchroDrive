@@ -103,3 +103,18 @@ describe('start warmer and playback', () => {
     expect(slept.filter((ms) => ms === 60_000).length).toBe(2);
   });
 });
+
+describe('start warmer memory', () => {
+  it('keeps only what it needs from each Plex item', async () => {
+    const { compactItem } = await import('../../../src/services/startWarmer');
+    const big = { addedAt: 5, grandparentRatingKey: 'A', parentIndex: 1, index: 2, summary: 'x'.repeat(5000), Media: [{ bitrate: 1, Part: [{ file: '/a.mkv', Stream: [1, 2, 3] }] }] };
+    expect(compactItem(big)).toEqual({ addedAt: 5, grandparentRatingKey: 'A', parentIndex: 1, index: 2, Media: [{ Part: [{ file: '/a.mkv' }] }] });
+    const { headBytesFor } = await import('../../../src/services/cacheWarmer');
+    const MB = 1024 * 1024;
+    expect(headBytesFor(1500 * MB, 3600_000)).toBe(16 * MB); // 1080p web: 16 MB is plenty
+    expect(headBytesFor(60000 * MB, 7200_000)).toBe(96 * MB); // 4K remux: capped
+    expect(Math.round(headBytesFor(10000 * MB, 3600_000) / MB)).toBe(83); // ~30 s of a high-bitrate file
+    expect(headBytesFor(5 * MB)).toBe(16 * MB);
+    expect(compactItem({ title: 'no file' })).toBeNull();
+  });
+});

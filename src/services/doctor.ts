@@ -158,6 +158,20 @@ async function plexChecks(): Promise<Check[]> {
   return out;
 }
 
+/**
+ * TorBox torrents that never finished: added more than two days ago and still
+ * not downloaded (no seeders, so TorBox can't cache them). They hold a slot and
+ * never play.
+ */
+export function stuckTorboxCheck(torrents: any[], now = Date.now()): Check[] {
+  const cutoff = now - 2 * 24 * 60 * 60 * 1000;
+  const stuck = (torrents || []).filter((t) => !t?.download_finished && Date.parse(t?.created_at) < cutoff);
+  if (!stuck.length) return [];
+  const names = stuck.slice(0, 4).map((t) => String(t.name).slice(0, 60)).join(", ");
+  return [warn("TorBox downloads", `${stuck.length} torrent(s) added over 2 days ago never finished downloading: ${names}${stuck.length > 4 ? ", …" : ""}`,
+    "Remove them in TorBox; the dead scanner or Seerr recovery can find a release that is cached")];
+}
+
 async function providerChecks(now = Date.now()): Promise<Check[]> {
   const out: Check[] = [];
   const has = (p: string) => config.providers.includes(p);
@@ -176,6 +190,10 @@ async function providerChecks(now = Date.now()): Promise<Check[]> {
   }
   for (const t of await Promise.allSettled(tries)) {
     out.push(t.status === "fulfilled" ? t.value : warn("Provider account", `couldn't check: ${(t.reason as any)?.message}`));
+  }
+  if (has("torbox") && config.torboxApiKey) {
+    const r = await http(`${config.torboxBaseUrl.replace(/\/$/, "")}/v1/api/torrents/mylist?bypass_cache=true&limit=1000`, { Authorization: `Bearer ${config.torboxApiKey}` }).catch(() => null);
+    if (r?.status === 200) out.push(...stuckTorboxCheck(r.data?.data || [], now));
   }
   return out;
 }

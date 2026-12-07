@@ -12,6 +12,7 @@
  * @module mediaServerWatchlist
  */
 
+import { nonOverlapping } from "../core/utils";
 import { config } from "../core/config";
 import { isWatchlistProcessed, markWatchlistProcessed, getProcessedWatchlistKeys } from "../core/db";
 import { getPlexWatchlist, extractTmdbId, refreshPlexLibrary, isAnyMediaServerStreaming, type PlexWatchlistItem } from "../integrations/plex";
@@ -421,8 +422,9 @@ export function startWatchlistPoller(): void {
   }
 
   // Initial poll after a short delay to let mounts stabilise
+  const poll = nonOverlapping(pollOnce);
   setTimeout(() => {
-    pollOnce();
-    setInterval(pollOnce, intervalMs);
+    void poll();
+    setInterval(poll, intervalMs);
   }, 10000);
 }

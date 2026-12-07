@@ -14,7 +14,8 @@ describe('rate limiter', () => {
     const t0 = Date.now();
     await Promise.all([0, 1, 2, 3].map(async () => { await rateLimiter.throttle('t-burst'); times.push(Date.now() - t0); }));
     times.sort((a, b) => a - b);
-    for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(90);
+    // Each request waits for its own slot, so the i-th can't start before i x 100 ms (late wake-ups on a busy machine only push them later)
+    for (let i = 1; i < times.length; i++) expect(times[i]).toBeGreaterThanOrEqual(i * 100 - 10);
   });
 
   test('a learned slowdown is capped', () => {

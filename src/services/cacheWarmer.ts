@@ -92,11 +92,21 @@ export function filesFromPlexItems(items: any[], allVersions = false): string[] 
     const media = allVersions ? item?.Media || [] : (item?.Media || []).slice(0, 1);
     for (const m of media) {
       const file = m?.Part?.[0]?.file;
-      if (typeof file === "string" && file) out.push(file);
+      if (typeof file === "string" && file) {
+        out.push(file);
+        const d = Number(m?.duration ?? item?.duration);
+        if (d > 0) {
+          if (seenDurations.size > 5000) seenDurations.clear();
+          seenDurations.set(file, d);
+        }
+      }
     }
   }
   return out;
 }
+
+/** Running times of files seen in Plex listings, to size how much to warm. */
+const seenDurations = new Map<string, number>();
 
 async function plexGet(pathAndQuery: string, token = config.plexToken): Promise<any[]> {
   const res = await axios.get(`${config.plexUrl.replace(/\/$/, "")}${pathAndQuery}`, {
@@ -161,15 +171,32 @@ export async function plexWarmCandidates(): Promise<string[]> {
 }
 
 /** Reads the start and end of a file so rclone caches them. */
-export async function warmFile(file: string): Promise<void> {
+/** Seconds of video to have cached: enough to cover a slow source's next request. */
+export const WARM_HEAD_SECONDS = 30;
+const MAX_HEAD_BYTES = 96 * 1024 * 1024;
+
+/**
+ * How much of the start to cache. 16 MB is half a minute of a typical 1080p
+ * web release but under two seconds of a 4K remux, which would then stall
+ * while the next part is fetched; so, with the duration known, cache about
+ * WARM_HEAD_SECONDS of the file (16–96 MB).
+ */
+export function headBytesFor(size: number, durationMs?: number): number {
+  if (!durationMs || durationMs <= 0 || !size) return WARM_HEAD_BYTES;
+  const perSecond = size / (durationMs / 1000);
+  return Math.round(Math.min(MAX_HEAD_BYTES, Math.max(WARM_HEAD_BYTES, perSecond * WARM_HEAD_SECONDS)));
+}
+
+export async function warmFile(file: string, durationMs?: number): Promise<void> {
   const fh = await fs.promises.open(file, "r");
   try {
     const { size } = await fh.stat();
+    const head = headBytesFor(size, durationMs);
     const buf = Buffer.alloc(1024 * 1024);
-    for (let pos = 0; pos < Math.min(size, WARM_HEAD_BYTES); pos += buf.length) {
+    for (let pos = 0; pos < Math.min(size, head); pos += buf.length) {
       await fh.read(buf, 0, buf.length, pos);
     }
-    if (size > WARM_HEAD_BYTES + WARM_TAIL_BYTES) {
+    if (size > head + WARM_TAIL_BYTES) {
       for (let pos = size - WARM_TAIL_BYTES; pos < size; pos += buf.length) {
         await fh.read(buf, 0, Math.min(buf.length, size - pos), pos);
       }
@@ -182,7 +209,7 @@ export async function warmFile(file: string): Promise<void> {
 /** A read that never finishes (hung mount) must not stall the warmer forever. */
 export const WARM_FILE_TIMEOUT_MS = 3 * 60 * 1000;
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   return Promise.race([
     p.finally(() => clearTimeout(timer)),
@@ -244,7 +271,7 @@ export async function plexSpotCheckCandidates(perSection = Number(process.env.CA
 export async function warmOnce(
   candidates: () => Promise<string[]> = plexWarmCandidates,
   toLocal: (p: string) => string | null | Promise<string | null> = (p) => plexPathToLocal(p),
-  warm: (f: string) => Promise<void> = warmFile,
+  warm: (f: string, plexFile?: string) => Promise<void> = (f, plexFile) => warmFile(f, plexFile ? seenDurations.get(plexFile) : undefined),
   now = () => Date.now(),
   spotChecks: () => Promise<string[]> = plexSpotCheckCandidates,
   check: (f: string) => Promise<void> = checkFile,
@@ -267,7 +294,7 @@ export async function warmOnce(
       const local = await toLocal(plexFile);
       if (!local) continue; // not on a SchroDrive mount (local disk etc.)
       try {
-        await withTimeout(warm(local), WARM_FILE_TIMEOUT_MS);
+        await withTimeout(warm(local, plexFile), WARM_FILE_TIMEOUT_MS);
         warmedAt.set(plexFile, now());
         warmed++;
       } catch (err: any) {

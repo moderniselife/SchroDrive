@@ -49,3 +49,18 @@ describe('stacked mounts', () => {
     expect(stackedMountCheck([line('/'), line('/data')].join('\n'))).toEqual([]);
   });
 });
+
+describe('stuck TorBox downloads', () => {
+  it('lists torrents that never finished after two days', async () => {
+    const { stuckTorboxCheck } = await import('../../../src/services/doctor');
+    const now = Date.UTC(2026, 11, 8);
+    const c = stuckTorboxCheck([
+      { name: 'Old stuck', download_finished: false, created_at: '2026-12-01T00:00:00Z' },
+      { name: 'Just added', download_finished: false, created_at: '2026-12-07T20:00:00Z' },
+      { name: 'Done', download_finished: true, created_at: '2026-11-01T00:00:00Z' },
+    ], now);
+    expect(c[0].summary).toContain('1 torrent(s)');
+    expect(c[0].summary).toContain('Old stuck');
+    expect(stuckTorboxCheck([], now)).toEqual([]);
+  });
+});
