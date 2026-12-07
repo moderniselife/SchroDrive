@@ -83,7 +83,7 @@ describe('start warmer cache budget', () => {
       toLocal: (p) => '/mnt/sd/webdav/x' + p,
       warm: async (f) => { warmed.push(f); },
       hasRoom: () => true, sleep: async () => {}, save: () => {},
-      progress: { warmedAt: { '/a.mkv': Date.now() } }, scope: 'webdav', mountBase: '/mnt/sd',
+      progress: { warmedAt: { '/a.mkv': Date.now() }, mountOf: { '/a.mkv': 'webdav/x' } }, scope: 'webdav', mountBase: '/mnt/sd',
       budget: () => 2, concurrency: 1,
     });
     expect(n).toBe(1); // /a already held, one more fits

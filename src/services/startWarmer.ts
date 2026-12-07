@@ -149,7 +149,7 @@ export function titleBudgets(globalMax = config.mountVfsCacheMaxSize, webdavFile
   return (key) => Math.floor(((perWebdav.get(key) ?? fallback) * 0.5) / BYTES_PER_TITLE);
 }
 
-interface Progress { warmedAt: Record<string, number> }
+interface Progress { warmedAt: Record<string, number>; mountOf?: Record<string, string> }
 
 function progressFile(): string {
   return path.join(config.dataDir || "./data", "prewarm-progress.json");
@@ -183,7 +183,7 @@ export function getPrewarmStatus(): PrewarmStatus {
  */
 export async function prewarmPass(opts: {
   files?: () => Promise<string[]>;
-  toLocal?: (p: string) => string | null;
+  toLocal?: (p: string) => string | null | Promise<string | null>;
   warm?: (f: string) => Promise<void>;
   hasRoom?: () => boolean;
   sleep?: (ms: number) => Promise<void>;
@@ -214,17 +214,12 @@ export async function prewarmPass(opts: {
   status.done = files.filter((f) => now() - (progress.warmedAt[f] || 0) < refreshMs).length;
   const budget = opts.budget ?? titleBudgets();
   // Titles already held per mount (fresh entries in the saved progress)
+  progress.mountOf ??= {};
   const held = new Map<string, number>();
   const used = (key: string) => held.get(key) ?? 0;
-  const resolved = new Map<string, string | null>();
-  const localOf = (f: string) => {
-    if (!resolved.has(f)) resolved.set(f, toLocal(f));
-    return resolved.get(f)!;
-  };
   for (const f of files) {
-    if (now() - (progress.warmedAt[f] || 0) >= refreshMs) continue;
-    const local = localOf(f);
-    if (local) held.set(mountKey(local, opts.mountBase), used(mountKey(local, opts.mountBase)) + 1);
+    const key = progress.mountOf[f];
+    if (key && now() - (progress.warmedAt[f] || 0) < refreshMs) held.set(key, used(key) + 1);
   }
   const full = new Set<string>();
   let warmed = 0, sinceSave = 0, next = 0, stop = false;
@@ -239,7 +234,7 @@ export async function prewarmPass(opts: {
         break;
       }
       status.pausedForSpace = false;
-      const local = localOf(plexFile);
+      const local = await toLocal(plexFile);
       if (!local || !inScope(local, scope, opts.mountBase)) continue;
       const key = mountKey(local, opts.mountBase);
       if (used(key) >= budget(key)) {
@@ -251,6 +246,7 @@ export async function prewarmPass(opts: {
       try {
         await warm(local);
         progress.warmedAt[plexFile] = now();
+        progress.mountOf![plexFile] = key;
         warmed++;
         status.done++;
         status.lastFile = path.basename(local);
@@ -266,7 +262,7 @@ export async function prewarmPass(opts: {
   await Promise.all(Array.from({ length: Math.max(1, opts.concurrency ?? PREWARM_CONCURRENCY) }, worker));
   // Forget files no longer in Plex
   const current = new Set(files);
-  for (const f of Object.keys(progress.warmedAt)) if (!current.has(f)) delete progress.warmedAt[f];
+  for (const f of Object.keys(progress.warmedAt)) if (!current.has(f)) { delete progress.warmedAt[f]; delete progress.mountOf![f]; }
   save(progress);
   return warmed;
 }

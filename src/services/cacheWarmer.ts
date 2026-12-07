@@ -31,29 +31,53 @@ const REWARM_AFTER_MS = 24 * 60 * 60 * 1000;
 const warmedAt = new Map<string, number>();
 let running = false;
 
+/** Plex prefix → SchroDrive mount base, learned from the first match. */
+const prefixCache = new Map<string, string>();
+
+/**
+ * Whether a path exists, without blocking. A synchronous check on a debrid
+ * mount deadlocks SchroDrive: rclone asks this same process's WebDAV bridge
+ * for the folder, and the bridge can't answer while the check holds the event
+ * loop. On 7 Dec that froze SchroDrive, its mounts and Plex itself.
+ */
+export async function existsAsync(p: string, timeoutMs = 15000): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    fs.promises.access(p).then(() => true, () => false),
+    new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Maps a path as Plex sees it to the same file on SchroDrive's mount. Plex
  * often sees the mount under another prefix (e.g. /all/home/me/schrodrive),
  * so this tries PLEX_MOUNT_DIR first, then matches the longest trailing part
- * of the path that exists under the mount base.
+ * of the path that exists under the mount base. Once a prefix has matched,
+ * later paths under it are mapped without touching the mount.
  */
-export function plexPathToLocal(
+export async function plexPathToLocal(
   plexPath: string,
   mountBase = config.mountBase,
   plexMountDir = config.plexMountDir,
-  exists: (p: string) => boolean = fs.existsSync,
-): string | null {
+  exists: (p: string) => boolean | Promise<boolean> = (p) => existsAsync(p),
+): Promise<string | null> {
   if (!plexPath) return null;
   if (plexMountDir && plexPath.startsWith(plexMountDir.replace(/\/+$/, "") + "/")) {
     const local = path.join(mountBase, plexPath.slice(plexMountDir.replace(/\/+$/, "").length));
-    if (exists(local)) return local;
+    if (await exists(local)) return local;
   }
-  if (plexPath.startsWith(mountBase + "/") && exists(plexPath)) return plexPath;
+  if (plexPath.startsWith(mountBase + "/") && await exists(plexPath)) return plexPath;
+  for (const [plexPrefix, base] of prefixCache) {
+    if (base === mountBase && plexPath.startsWith(plexPrefix + "/")) return base + plexPath.slice(plexPrefix.length);
+  }
   const parts = plexPath.split("/").filter(Boolean);
   // Need at least provider/category/file below the mount base
   for (let i = 1; i <= parts.length - 2; i++) {
     const local = path.join(mountBase, ...parts.slice(i));
-    if (exists(local)) return local;
+    if (await exists(local)) {
+      prefixCache.set("/" + parts.slice(0, i).join("/"), mountBase);
+      return local;
+    }
   }
   return null;
 }
@@ -219,7 +243,7 @@ export async function plexSpotCheckCandidates(perSection = Number(process.env.CA
  */
 export async function warmOnce(
   candidates: () => Promise<string[]> = plexWarmCandidates,
-  toLocal: (p: string) => string | null = (p) => plexPathToLocal(p),
+  toLocal: (p: string) => string | null | Promise<string | null> = (p) => plexPathToLocal(p),
   warm: (f: string) => Promise<void> = warmFile,
   now = () => Date.now(),
   spotChecks: () => Promise<string[]> = plexSpotCheckCandidates,
@@ -240,7 +264,7 @@ export async function warmOnce(
       if (warmed >= CACHE_WARM_MAX_FILES) break;
       const last = warmedAt.get(plexFile);
       if (last && now() - last < REWARM_AFTER_MS) continue;
-      const local = toLocal(plexFile);
+      const local = await toLocal(plexFile);
       if (!local) continue; // not on a SchroDrive mount (local disk etc.)
       try {
         await withTimeout(warm(local), WARM_FILE_TIMEOUT_MS);
@@ -251,7 +275,7 @@ export async function warmOnce(
       }
     }
     for (const plexFile of await spotChecks().catch(() => [])) {
-      const local = toLocal(plexFile);
+      const local = await toLocal(plexFile);
       if (!local) {
         // Plex lists it but it's not on any mount: gone at the source
         await onFailure(plexFile, plexFile, Object.assign(new Error("not found"), { code: "ENOENT" }), "check");
@@ -293,5 +317,6 @@ export function startCacheWarmer(): void {
 /** Test hook. */
 export function resetCacheWarmer(): void {
   warmedAt.clear();
+  prefixCache.clear();
   running = false;
 }

@@ -401,10 +401,13 @@ export function getExternalWebdavStatus(): { name: string; url: string; mountPat
   return entries.map((e) => {
     const mountName = e.name.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
     const mountPath = path.join(config.mountBase, 'webdav', mountName);
+    // From the mount table, not a listing: reading the folder would block
+    // the event loop (and every bridge) while a slow server answers
     let healthy = false;
     try {
-      fs.readdirSync(mountPath);
-      healthy = true;
+      healthy = process.platform === "linux"
+        ? isMountpoint(mountPath, fs.readFileSync("/proc/self/mountinfo", "utf8"))
+        : isMountpointByDevice(mountPath);
     } catch {}
     return {
       name: e.name,

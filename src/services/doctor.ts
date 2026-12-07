@@ -15,7 +15,7 @@ import { config } from "../core/config";
 import { getConfiguredMountReadiness, getExternalWebdavStatus, getBridgeStatuses, rcloneCacheDir } from "./mount";
 import { plexAutoUpdateWarning } from "./plexHeal";
 import { archivedRDTorrents } from "../core/rdLinks";
-import { plexPathToLocal } from "./cacheWarmer";
+import { plexPathToLocal, existsAsync } from "./cacheWarmer";
 
 export type CheckStatus = "ok" | "warn" | "fail";
 export interface Check {
@@ -144,7 +144,7 @@ async function plexChecks(): Promise<Check[]> {
         const p = String(l.path);
         if (!/\/(realdebrid|torbox|alldebrid|premiumize|webdav)\//.test(p + "/")) continue;
         roots.push(p);
-        if (!plexPathToLocal(p + "/.probe", config.mountBase, config.plexMountDir, (x) => fs.existsSync(path.dirname(x)))) unmapped++;
+        if (!await plexPathToLocal(p + "/.probe", config.mountBase, config.plexMountDir, (x) => existsAsync(path.dirname(x)))) unmapped++;
       }
     }
     out.push(unmapped
