@@ -1,3 +1,4 @@
+import { nonOverlapping } from "../core/utils";
 import axios from "axios";
 import { config } from "../core/config";
 import { searchIndexer, pickBestResult, getMagnet, getMagnetOrResolve, testIndexerConnection, getProviderName, isIndexerConfigured } from "../indexers/index";
@@ -281,7 +282,12 @@ export function startOverseerrPoller() {
           // Check for existing torrents across ALL configured providers
           // -----------------------------------------------------------------
           const torrentTitle = (chosenUsed as any)?.title || built.query;
-          const { exists: hasExisting, provider: existingProvider } = await registry.checkExistingAcrossAll(torrentTitle);
+          const { exists: hasExisting, provider: existingProvider, unknown } = await registry.checkExistingAcrossAll(torrentTitle);
+          if (unknown) {
+            // A provider couldn't be checked; try this request again next tick
+            console.log(`[${new Date().toISOString()}][poller] duplicate check incomplete, retrying later`, { id, title: torrentTitle });
+            continue;
+          }
 
           if (hasExisting) {
             console.log(`[${new Date().toISOString()}][poller] skipping duplicate torrent`, { id, title: torrentTitle, existingProvider });
@@ -313,9 +319,11 @@ export function startOverseerrPoller() {
     }
   };
 
-  // Start poller tick immediately and then on interval
-  runOnce();
-  setInterval(runOnce, intervalMs);
+  // Start poller tick immediately and then on interval. Indexer searches can
+  // take minutes, so a slow tick must not overlap the next one
+  const tick = nonOverlapping(runOnce);
+  tick();
+  setInterval(tick, intervalMs);
   console.log(`[${new Date().toISOString()}][poller] started`, { everySeconds: Math.round(intervalMs / 1000) });
 
   // Start background Overseerr requests sync and missing requests recovery scanner
@@ -340,13 +348,14 @@ export function startOverseerrPoller() {
     }
   }, 6 * 60 * 60 * 1000);
 
-  setInterval(async () => {
+  const recoveryTick = nonOverlapping(async () => {
     try {
       await checkAndReaddMissingRequests();
     } catch (e: any) {
       console.error(`[${new Date().toISOString()}][poller-sync] Periodic recovery check error`, e?.message || String(e));
     }
-  }, 60 * 60 * 1000);
+  });
+  setInterval(recoveryTick, 60 * 60 * 1000);
 }
 
 /**
@@ -444,9 +453,9 @@ async function checkAndReaddMissingRequests(): Promise<void> {
     try {
 
       // Check if a torrent for this request already exists on any provider
-      const { exists } = await registry.checkExistingAcrossAll(req.title);
-      if (exists) {
-        // Already present, skip
+      const { exists, unknown } = await registry.checkExistingAcrossAll(req.title);
+      if (exists || unknown) {
+        // Present, or a provider couldn't be checked: never re-add on a guess
         continue;
       }
 

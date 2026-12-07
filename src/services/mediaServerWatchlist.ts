@@ -283,7 +283,11 @@ async function processWatchlistItem(item: UnifiedWatchlistItem): Promise<boolean
   }
 
   // Check for duplicates
-  const { exists: hasExisting } = await registry.checkExistingAcrossAll(chosenTitle);
+  const { exists: hasExisting, unknown } = await registry.checkExistingAcrossAll(chosenTitle);
+  if (unknown) {
+    // A provider couldn't be checked; throwing leaves the item for the next poll
+    throw new Error("duplicate check incomplete (provider rate limited or unreachable)");
+  }
   if (hasExisting) {
     console.log(`[${new Date().toISOString()}][watchlist] Skipping duplicate: "${chosenTitle}"`);
     return true; // Mark as processed since it already exists

@@ -13,6 +13,7 @@
  * @module providers/torbox
  */
 
+import { titleMatchesTorrent } from '../core/titleMatch';
 import { TorboxClient } from 'node-torbox-api';
 import axios from 'axios';
 import { axiosIPv4 } from '../core/httpClient';
@@ -163,6 +164,18 @@ export function torboxProgressPercent(item: any): number {
  * management, WebDAV bridge support, plan limitation tracking,
  * and mount configuration.
  */
+/** Fetches every torrent on the account, 1000 per page (the API's page size). */
+async function getAllTorrentsRaw(c: ReturnType<typeof getClient>): Promise<any[]> {
+  const all: any[] = [];
+  for (let offset = 0; offset < 100000; offset += 1000) {
+    const res = await c.torrents.getTorrentList({ limit: 1000, offset });
+    const page = Array.isArray(res?.data) ? res.data : [res?.data].filter(Boolean);
+    all.push(...page);
+    if (page.length < 1000) break;
+  }
+  return all;
+}
+
 export class TorBoxProvider implements DebridProvider {
   readonly id = 'torbox' as const;
   readonly displayName = 'TorBox';
@@ -228,10 +241,10 @@ export class TorBoxProvider implements DebridProvider {
 
     const c = getClient();
     try {
-      const res = await c.torrents.getTorrentList({ limit: 100 });
+      // Every torrent, not just the newest page: this list is also the cache
+      // the TorBox mount falls back to when the API errors
+      const list = await getAllTorrentsRaw(c);
       rateLimiter.recordSuccess(PROVIDER_NAME);
-      // API may return a single object or an array — normalise to array
-      const list = Array.isArray(res?.data) ? res.data : [res?.data].filter(Boolean);
       rateLimiter.setCache(TORRENT_LIST_CACHE_KEY, list);
       return this.normaliseTorrents(list);
     } catch (err: any) {
@@ -394,7 +407,7 @@ export class TorBoxProvider implements DebridProvider {
     if (rateLimiter.isRateLimited(PROVIDER_NAME)) {
       const waitTime = rateLimiter.getWaitTimeSeconds(PROVIDER_NAME);
       console.warn(`[${new Date().toISOString()}][torbox] rate limited, skipping check (wait ${waitTime}s)`);
-      return false;
+      throw new Error(`${PROVIDER_NAME} rate limited`);
     }
 
     await rateLimiter.throttle(PROVIDER_NAME);
@@ -404,22 +417,15 @@ export class TorBoxProvider implements DebridProvider {
     const started = Date.now();
 
     try {
-      const res = await c.torrents.getTorrentList({ limit: 100 });
+      const existingTorrents = await getAllTorrentsRaw(c);
       rateLimiter.recordSuccess(PROVIDER_NAME);
-
-      const existingTorrents = Array.isArray(res.data) ? res.data : [res.data].filter(Boolean);
       console.log(`[${new Date().toISOString()}][torbox] existing torrents check`, {
         searchTitle: title,
         count: existingTorrents.length,
         ms: Date.now() - started,
       });
 
-      // Bi-directional case-insensitive substring match
-      const normalised = title.toLowerCase();
-      const hasExisting = existingTorrents.some((torrent: any) => {
-        const torrentName = (torrent.name || '').toLowerCase();
-        return torrentName.includes(normalised) || normalised.includes(torrentName);
-      });
+      const hasExisting = existingTorrents.some((torrent: any) => titleMatchesTorrent(title, torrent.name));
 
       if (hasExisting) {
         console.log(`[${new Date().toISOString()}][torbox] found existing torrent`, {
@@ -432,7 +438,7 @@ export class TorBoxProvider implements DebridProvider {
     } catch (err: any) {
       if (checkPlanError(err)) return false;
       this.handleError(err, 'check existing');
-      return false;
+      throw err;
     }
   }
 

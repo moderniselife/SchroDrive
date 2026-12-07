@@ -16,6 +16,7 @@
  * @module providers/deepbrid
  */
 
+import { titleMatchesTorrent } from '../core/titleMatch';
 import { axiosIPv4 } from '../core/httpClient';
 import { sanitiseName } from '../core/utils';
 import { config } from '../core/config';
@@ -325,15 +326,10 @@ export class DeepbridProvider implements DebridProvider {
 
     try {
       const torrents = await this.listTorrents();
-      const normalised = title.toLowerCase();
-
-      return torrents.some((t) => {
-        const torrentName = (t.name || '').toLowerCase();
-        return torrentName.includes(normalised) || normalised.includes(torrentName);
-      });
+      return torrents.some((t) => titleMatchesTorrent(title, t.name));
     } catch (err: any) {
       console.warn(`[${new Date().toISOString()}][deepbrid] check existing failed`, { error: err?.message });
-      return false;
+      throw err;
     }
   }
 

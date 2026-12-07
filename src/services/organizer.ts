@@ -15,6 +15,7 @@
  * @module organizer
  */
 
+import { nonOverlapping } from "../core/utils";
 import * as fs from "fs";
 import * as fsp from "fs/promises";
 import * as path from "path";
@@ -1314,13 +1315,14 @@ export function startOrganizerWatch() {
   if (organizerTimer) return;
   const every = Math.max(30, Number(config.orgScanIntervalSeconds || 300));
   console.log(`[${new Date().toISOString()}][organize] watch started`, { everySeconds: every });
-  const tick = async () => {
+  // A scan of a large library can outlast the interval
+  const tick = nonOverlapping(async () => {
     try {
       await organizeOnce();
     } catch (e) {
       console.error(`[${new Date().toISOString()}][organize] error`, { err: (e as any)?.message });
     }
-  };
+  });
   organizerTimer = setInterval(tick, every * 1000);
   // Kick immediately
   tick();

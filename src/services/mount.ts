@@ -27,7 +27,7 @@ import { config, providersSet } from "../core/config";
 import { WebDAVBridge } from "./webdavBridge";
 import type { BridgeStatus } from "./webdavBridge";
 import { waitForBridgeReady } from "./cloudLinks/bridge";
-import { sleep } from "../core/utils";
+import { sleep, nonOverlapping } from "../core/utils";
 import { requestPlexHeal, checkPlexLibrarySettings } from "./plexHeal";
 
 // ===========================================================================
@@ -1691,7 +1691,8 @@ function startMountHealthMonitor(
   // mount is down is what marks files unavailable in the first place.
   let plexHealReason: string | null = "startup";
 
-  setInterval(async () => {
+  // A remount takes ~20s and readdir checks can hang, so never run two at once
+  setInterval(nonOverlapping(async () => {
     let allHealthy = true;
     for (const m of mounts) {
       const remoteName = m.remote.replace(":", "");
@@ -1782,7 +1783,7 @@ function startMountHealthMonitor(
       plexHealReason = null;
       void requestPlexHeal(reason).catch(() => {});
     }
-  }, HEALTH_CHECK_INTERVAL_MS);
+  }), HEALTH_CHECK_INTERVAL_MS);
 }
 
 /**
