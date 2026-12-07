@@ -29,6 +29,7 @@ import type { BridgeStatus } from "./webdavBridge";
 import { waitForBridgeReady } from "./cloudLinks/bridge";
 import { sleep, nonOverlapping } from "../core/utils";
 import { requestPlexHeal, checkPlexLibrarySettings } from "./plexHeal";
+import { cancelPlexScans } from "../integrations/plex";
 import { startWebdavRefresher, type RefreshTarget } from "./webdavRefresher";
 
 // ===========================================================================
@@ -1828,6 +1829,9 @@ function startMountHealthMonitor(
 async function attemptRemount(mount: MountTarget, rcloneConfigPath: string): Promise<void> {
   const ts = () => new Date().toISOString();
 
+  // The mount disappears for a few seconds; a Plex scan then would mark its
+  // files unavailable (the recovery rescan runs once it's healthy again)
+  await cancelPlexScans().catch(() => 0);
   console.log(`[${ts()}][mount-health] unmounting ${mount.remote} at ${mount.path}...`);
 
   // Unmount the stale FUSE mount

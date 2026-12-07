@@ -245,6 +245,31 @@ export async function isPlexScanning(): Promise<boolean> {
 }
 
 /**
+ * Stops any Plex library scan that is running. Used just before SchroDrive's
+ * mounts go away (shutdown) and before they are back (startup): a scan that
+ * runs while a mount is missing marks every file under it unavailable.
+ * Returns how many sections were asked to stop. Never throws.
+ */
+export async function cancelPlexScans(timeoutMs = 4000): Promise<number> {
+  const plexUrl = config.plexUrl;
+  const token = config.plexToken;
+  if (!plexUrl || !token) return 0;
+  const base = plexUrl.replace(/\/$/, "");
+  try {
+    const res = await axios.get(`${base}/library/sections`, {
+      headers: { "X-Plex-Token": token, Accept: "application/json" },
+      timeout: timeoutMs,
+    });
+    const sections: any[] = res.data?.MediaContainer?.Directory || [];
+    const results = await Promise.allSettled(sections.map((s) =>
+      axios.delete(`${base}/library/sections/${s.key}/refresh`, { headers: { "X-Plex-Token": token }, timeout: timeoutMs })));
+    return results.filter((r) => r.status === "fulfilled").length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Concurrent check across all configured media servers (Plex, Jellyfin, Emby)
  * to determine if any active streaming sessions are running.
  *

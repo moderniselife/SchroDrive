@@ -1,3 +1,4 @@
+import { cancelPlexScans } from "./integrations/plex";
 import { Command } from "commander";
 import { startServer } from "./server";
 import { searchIndexer, pickBestResult, getMagnet, getProviderName } from "./indexers/index";
@@ -35,7 +36,14 @@ program
 
     // Register graceful shutdown handlers
     let providerReconciliationWorker: ProviderReconciliationWorker | undefined;
-    const shutdown = () => {
+    let shuttingDown = false;
+    const shutdown = async () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      // Stop Plex scanning first: a scan that sees the mounts gone marks
+      // every file under them unavailable
+      const stopped = await cancelPlexScans().catch(() => 0);
+      if (stopped) console.log(`[${new Date().toISOString()}][serve] Asked Plex to pause library scans while mounts restart`);
       console.log(`[${new Date().toISOString()}][serve] Shutting down — unmounting FUSE drives...`);
       try {
         unmountAll();
@@ -86,6 +94,9 @@ program
       // mount. Wait until mountVirtualDrive has established the visible paths
       // before starting the worker below; otherwise Arr can reject the first
       // scan as a missing file during FUSE startup.
+      // Mounts are missing until they're up again; a scan running now would
+      // mark their files unavailable. The recovery rescan follows once healthy
+      await cancelPlexScans().catch(() => 0);
       await mountVirtualDrive().catch((err: any) => {
         console.error(`[${new Date().toISOString()}][serve] Virtual drive mount failed (non-fatal): ${err?.message}`);
       });
