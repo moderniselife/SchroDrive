@@ -483,6 +483,108 @@ TZ=Australia/Sydney`}
         </div>
       </section>
 
+      {/* ─── Reliable Playback ─── */}
+      <section id="reliable-playback" className="scroll-mt-24">
+        <h2 className="text-3xl font-bold text-white mb-2">
+          Reliable Playback{' '}
+          <Badge variant="gradient" className="ml-2 text-xs align-middle">
+            New in v0.14.0
+          </Badge>
+        </h2>
+        <p className="text-white/50 mb-8">
+          Remote files take seconds per request to start. These settings and features make
+          any title in your library start quickly and fail honestly when it truly can&apos;t play.
+        </p>
+
+        <div className="space-y-8">
+          <div id="playback-check" className="scroll-mt-24">
+            <h3 className="text-lg font-semibold text-white mb-3">Check your setup</h3>
+            <p className="text-sm text-white/50 mb-4">
+              <code className="text-xs bg-white/10 px-1.5 py-0.5 rounded text-purple-300">doctor</code>{' '}
+              checks every mount and bridge, the cache disk, rclone, WebDAV options, Plex, each
+              debrid account (key, premium, days left) and the TMDB key, and says what to do about
+              anything wrong.
+            </p>
+            <CodeBlock language="bash" filename="terminal">
+{`$ docker exec schrodrive bun dist/index.js doctor
+
+[FAIL] AllDebrid account: no premium subscription: new torrents can't be added or played
+        -> Renew AllDebrid, or remove it from PROVIDERS
+[WARN] TorBox account: premium ends in 5 day(s)
+        -> Renew TorBox soon
+[ OK ] Mount realdebrid: mounted and listing
+[ OK ] Plex libraries: 9 library folders point at SchroDrive mounts
+...`}
+            </CodeBlock>
+            <p className="text-xs text-white/40 mt-2">Also at <code>GET /api/doctor</code> (<code>?format=text</code>), and logged a few minutes after start.</p>
+          </div>
+
+          <div id="playback-plex" className="scroll-mt-24">
+            <h3 className="text-lg font-semibold text-white mb-3">Plex settings</h3>
+            <div className="grid sm:grid-cols-3 gap-4">
+              <PlexSettingCard setting="Update my library automatically" value="Off"
+                why="Mounts never report changes, so Plex only reacts when a mount disappears during a restart, and marks every file unavailable. SchröDrive tells Plex about real changes itself." />
+              <PlexSettingCard setting="Scan my library periodically" value="On"
+                why="Picks up anything else. SchröDrive also asks Plex to rescan after adding titles and after an outage." />
+              <PlexSettingCard setting="Empty trash automatically after every scan" value="Off"
+                why="With it on, one scan during an outage removes titles and their watch history for good." />
+            </div>
+          </div>
+
+          <div id="playback-cache" className="scroll-mt-24">
+            <h3 className="text-lg font-semibold text-white mb-3">Cache and warm-up</h3>
+            <p className="text-sm text-white/50 mb-4">
+              Mounts keep a full file cache, so anything read once (Plex reads every file&apos;s start
+              and end when it scans) plays from disk afterwards. Put it on a big disk:
+            </p>
+            <CodeBlock language="yaml" filename="docker-compose.yml">
+{`  schrodrive:
+    environment:
+      - MOUNT_CACHE_DIR=/cache
+      - MOUNT_VFS_CACHE_MAX_SIZE=500G
+    volumes:
+      - /mnt/big-disk/schrodrive-cache:/cache`}
+            </CodeBlock>
+            <p className="text-sm text-white/50 mt-4">
+              With <code className="text-xs bg-white/10 px-1 rounded">PLEX_URL</code> and{' '}
+              <code className="text-xs bg-white/10 px-1 rounded">PLEX_TOKEN</code> set, SchröDrive warms
+              every Plex user&apos;s On Deck (home profiles and shared friends), the episode after each one
+              and the newest titles every 20 minutes, and spot-checks random titles. In testing,
+              starts went from 4–19 s (up to 76 s on a slow WebDAV server) to under 0.2 s once warm.
+            </p>
+          </div>
+
+          <div id="playback-watchtower" className="scroll-mt-24">
+            <h3 className="text-lg font-semibold text-white mb-3">Updates without interruptions</h3>
+            <p className="text-sm text-white/50 mb-4">
+              A restart takes the mounts away for a minute. With this hook, Watchtower waits while
+              someone is watching or Plex is scanning (up to 6 hours):
+            </p>
+            <CodeBlock language="yaml" filename="docker-compose.yml">
+{`  watchtower:
+    image: containrrr/watchtower
+    command: --interval 900 --cleanup --enable-lifecycle-hooks
+
+  schrodrive:
+    labels:
+      - com.centurylinklabs.watchtower.lifecycle.pre-update=/app/scripts/watchtower-pre-update.sh`}
+            </CodeBlock>
+          </div>
+
+          <div id="playback-troubleshooting" className="scroll-mt-24">
+            <h3 className="text-lg font-semibold text-white mb-3">Troubleshooting</h3>
+            <div className="space-y-3">
+              {TROUBLESHOOTING.map((t) => (
+                <GlassCard key={t.problem} className="p-4" hoverEffect={false}>
+                  <h4 className="text-sm font-semibold text-white mb-1">{t.problem}</h4>
+                  <p className="text-sm text-white/50">{t.answer}</p>
+                </GlassCard>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* ─── Integrations ─── */}
       <section id="integrations" className="scroll-mt-24">
         <h2 className="text-3xl font-bold text-white mb-6">Integrations</h2>
@@ -531,7 +633,9 @@ TZ=Australia/Sydney`}
               Verify SchröDrive is running correctly with a health check:
             </p>
             <CodeBlock language="bash" filename="terminal">
-{`$ curl http://localhost:8978/health
+{`$ docker exec schrodrive bun dist/index.js doctor
+
+$ curl http://localhost:8978/health
 
 # Expected response:
 # {"ok":true,"cloudLinksPreWarm":{"complete":true,"completedAt":"2026-08-15T10:00:00.000Z"}}`}
@@ -576,7 +680,44 @@ $ curl -s -o /dev/null -w "%{http_code}" http://localhost:3000
   );
 }
 
+// ─── Data ─── //
+
+const TROUBLESHOOTING = [
+  {
+    problem: 'Lots of titles show "Unavailable" in Plex',
+    answer: 'Plex scanned while a mount was missing (a restart or reboot). Nothing was deleted: once the mounts are back, SchröDrive asks Plex to rescan and they return. Turn off "Update my library automatically" to stop it recurring.',
+  },
+  {
+    problem: 'A title takes a long time to start the first time',
+    answer: 'The first play has to fetch the start and end of the file from the provider. Later plays come from the cache. Titles on deck and the newest additions are warmed ahead of time; check MOUNT_CACHE_DIR has room.',
+  },
+  {
+    problem: 'An upgraded or replaced episode won\'t play',
+    answer: 'The old file is gone at the source. SchröDrive re-reads WebDAV folders in the background and asks Plex to rescan any that changed; a title the warm-up can\'t read is sent for a rescan too.',
+  },
+  {
+    problem: 'The WebDAV log shows 429 Too Many Requests',
+    answer: 'The server is rate limiting. Lower "tpslimit" in that mount\'s mountOptions, or WEBDAV_REFRESH_PER_SEC.',
+  },
+  {
+    problem: 'Torrents keep being added again',
+    answer: 'Fixed in v0.14.0: a rate-limited provider no longer counts as "missing", and titles match torrent names regardless of dots and case. Run doctor to confirm every provider account works.',
+  },
+];
+
 // ─── Sub-components ─── //
+
+function PlexSettingCard({ setting, value, why }: { setting: string; value: string; why: string }) {
+  return (
+    <GlassCard className="p-4" hoverEffect={false}>
+      <div className="flex items-start justify-between gap-3 mb-2">
+        <h4 className="text-sm font-semibold text-white">{setting}</h4>
+        <Badge variant={value === 'On' ? 'gradient' : 'outline'} className="text-xs flex-shrink-0">{value}</Badge>
+      </div>
+      <p className="text-xs text-white/40">{why}</p>
+    </GlassCard>
+  );
+}
 
 function PrerequisiteCard({
   title,
