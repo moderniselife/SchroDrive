@@ -64,3 +64,29 @@ describe('start warmer', () => {
     expect(cacheHasRoom('/x', () => { throw new Error('nope'); })).toBe(true);
   });
 });
+
+describe('start warmer cache budget', () => {
+  it('reads rclone sizes', async () => {
+    const { sizeToBytes, mountKey } = await import('../../../src/services/startWarmer');
+    expect(sizeToBytes('50G')).toBe(50 * 1024 ** 3);
+    expect(sizeToBytes('2T')).toBe(2 * 1024 ** 4);
+    expect(sizeToBytes('512M')).toBe(512 * 1024 ** 2);
+    expect(sizeToBytes('lots')).toBeNull();
+    expect(mountKey('/mnt/sd/webdav/971188/movies/x.mkv', '/mnt/sd')).toBe('webdav/971188');
+    expect(mountKey('/mnt/sd/realdebrid/movies/x.mkv', '/mnt/sd')).toBe('realdebrid');
+  });
+
+  it('stops warming a mount once its share of the cache is used', async () => {
+    const warmed: string[] = [];
+    const n = await prewarmPass({
+      files: async () => ['/a.mkv', '/b.mkv', '/c.mkv', '/d.mkv'],
+      toLocal: (p) => '/mnt/sd/webdav/x' + p,
+      warm: async (f) => { warmed.push(f); },
+      hasRoom: () => true, sleep: async () => {}, save: () => {},
+      progress: { warmedAt: { '/a.mkv': Date.now() } }, scope: 'webdav', mountBase: '/mnt/sd',
+      budget: () => 2, concurrency: 1,
+    });
+    expect(n).toBe(1); // /a already held, one more fits
+    expect(warmed).toEqual(['/mnt/sd/webdav/x/b.mkv']);
+  });
+});

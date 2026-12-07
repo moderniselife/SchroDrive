@@ -115,6 +115,40 @@ export function cacheHasRoom(dir: string, statfs: (p: string) => { bavail: numbe
   }
 }
 
+/** Roughly what one warmed title keeps in the cache (16 MB head, 4 MB tail, rclone's read-ahead). */
+export const BYTES_PER_TITLE = 40 * 1024 * 1024;
+
+/** rclone size strings ("50G", "2T", "512M") in bytes; null if unreadable. */
+export function sizeToBytes(value: unknown): number | null {
+  const m = String(value ?? "").trim().match(/^(\d+(?:\.\d+)?)\s*([KMGTP]?)i?B?$/i);
+  if (!m) return null;
+  const pow = " KMGTP".indexOf((m[2] || " ").toUpperCase());
+  return Math.round(parseFloat(m[1]) * 1024 ** Math.max(0, pow));
+}
+
+/** The mount a path is on: "webdav/<name>" or the provider folder. */
+export function mountKey(localPath: string, mountBase = config.mountBase): string {
+  const rel = path.relative(mountBase, localPath).split(path.sep);
+  return rel[0] === "webdav" ? `webdav/${rel[1]}` : rel[0];
+}
+
+/**
+ * How many titles each mount's cache can take without pushing out what people
+ * actually watch: half of its vfs-cache-max-size. A 50G cache holds ~640;
+ * Joe's 2T WebDAV cache holds all ~30k.
+ */
+export function titleBudgets(globalMax = config.mountVfsCacheMaxSize, webdavFile = path.join(config.dataDir, "webdav.json")): (key: string) => number {
+  const perWebdav = new Map<string, number>();
+  try {
+    for (const e of JSON.parse(fs.readFileSync(webdavFile, "utf8"))) {
+      const b = sizeToBytes(e?.mountOptions?.["vfs-cache-max-size"]);
+      if (e?.name && b) perWebdav.set(`webdav/${e.name}`, b);
+    }
+  } catch { /* no webdav.json */ }
+  const fallback = sizeToBytes(globalMax) ?? 50 * 1024 ** 3;
+  return (key) => Math.floor(((perWebdav.get(key) ?? fallback) * 0.5) / BYTES_PER_TITLE);
+}
+
 interface Progress { warmedAt: Record<string, number> }
 
 function progressFile(): string {
@@ -160,6 +194,7 @@ export async function prewarmPass(opts: {
   scope?: PrewarmScope;
   mountBase?: string;
   concurrency?: number;
+  budget?: (mountKey: string) => number;
 } = {}): Promise<number> {
   const scope = opts.scope ?? prewarmScope();
   const now = opts.now ?? Date.now;
@@ -177,6 +212,21 @@ export async function prewarmPass(opts: {
   status.total = files.length;
   status.startedAt = new Date(now()).toISOString();
   status.done = files.filter((f) => now() - (progress.warmedAt[f] || 0) < refreshMs).length;
+  const budget = opts.budget ?? titleBudgets();
+  // Titles already held per mount (fresh entries in the saved progress)
+  const held = new Map<string, number>();
+  const used = (key: string) => held.get(key) ?? 0;
+  const resolved = new Map<string, string | null>();
+  const localOf = (f: string) => {
+    if (!resolved.has(f)) resolved.set(f, toLocal(f));
+    return resolved.get(f)!;
+  };
+  for (const f of files) {
+    if (now() - (progress.warmedAt[f] || 0) >= refreshMs) continue;
+    const local = localOf(f);
+    if (local) held.set(mountKey(local, opts.mountBase), used(mountKey(local, opts.mountBase)) + 1);
+  }
+  const full = new Set<string>();
   let warmed = 0, sinceSave = 0, next = 0, stop = false;
   const worker = async () => {
     while (!stop && next < files.length) {
@@ -189,8 +239,15 @@ export async function prewarmPass(opts: {
         break;
       }
       status.pausedForSpace = false;
-      const local = toLocal(plexFile);
+      const local = localOf(plexFile);
       if (!local || !inScope(local, scope, opts.mountBase)) continue;
+      const key = mountKey(local, opts.mountBase);
+      if (used(key) >= budget(key)) {
+        if (!full.has(key)) console.log(`[${new Date().toISOString()}][prewarm] ${key}: cache budget reached (${budget(key)} titles, half its vfs-cache-max-size); raise the size to warm more`);
+        full.add(key);
+        continue;
+      }
+      held.set(key, used(key) + 1);
       try {
         await warm(local);
         progress.warmedAt[plexFile] = now();
