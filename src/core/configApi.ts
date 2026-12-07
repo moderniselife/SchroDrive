@@ -95,11 +95,11 @@ export const CONFIG_SCHEMA = {
   MOUNT_VFS_CACHE_MODE: { type: "select", default: "full", options: ["off", "minimal", "writes", "full"], category: "mounts", label: "VFS Cache Mode" },
   MOUNT_DIR_CACHE_TIME: { type: "string", default: "12h", category: "mounts", label: "Dir Cache Time" },
   MOUNT_POLL_INTERVAL: { type: "string", default: "0", category: "mounts", label: "Poll Interval" },
-  MOUNT_BUFFER_SIZE: { type: "string", default: "64M", category: "mounts", label: "Buffer Size" },
-  MOUNT_VFS_READ_CHUNK_SIZE: { type: "string", default: "", category: "mounts", label: "VFS Read Chunk Size" },
-  MOUNT_VFS_READ_CHUNK_SIZE_LIMIT: { type: "string", default: "", category: "mounts", label: "VFS Read Chunk Size Limit" },
-  MOUNT_VFS_CACHE_MAX_AGE: { type: "string", default: "", category: "mounts", label: "VFS Cache Max Age" },
-  MOUNT_VFS_CACHE_MAX_SIZE: { type: "string", default: "", category: "mounts", label: "VFS Cache Max Size" },
+  MOUNT_BUFFER_SIZE: { type: "string", default: "32M", category: "mounts", label: "Buffer Size" },
+  MOUNT_VFS_READ_CHUNK_SIZE: { type: "string", default: "32M", category: "mounts", label: "VFS Read Chunk Size" },
+  MOUNT_VFS_READ_CHUNK_SIZE_LIMIT: { type: "string", default: "off", category: "mounts", label: "VFS Read Chunk Size Limit" },
+  MOUNT_VFS_CACHE_MAX_AGE: { type: "string", default: "720h", category: "mounts", label: "VFS Cache Max Age" },
+  MOUNT_VFS_CACHE_MAX_SIZE: { type: "string", default: "50G", category: "mounts", label: "VFS Cache Max Size" },
 
   // Dead Scanner
   DEAD_SCAN_INTERVAL_S: { type: "number", default: "600", category: "services", label: "Dead Scan Interval (seconds)" },

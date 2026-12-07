@@ -994,12 +994,26 @@ async function resolveTBDownloadUrl(torrentId: string, fileId: string): Promise<
  * // rclone can now mount http://localhost:9115 as a WebDAV remote
  * ```
  */
+/** True for requests from an rclone mount or for a byte range of the file. */
+export function isRangeOrMountRead(req: { headers: Record<string, any> }): boolean {
+  const ua = String(req.headers["user-agent"] || "").toLowerCase();
+  const range = String(req.headers["range"] || "");
+  return ua.includes("rclone") || (range !== "" && !/^bytes=0-$/i.test(range.trim()));
+}
+
 export class WebDAVBridge {
   private readonly provider: string;
   private readonly port: number;
   private readonly cache: BridgeCache;
   private server: http.Server | null = null;
   private lastRefresh: string | null = null;
+  /** Names in the last listing, used to notice torrents being added or removed. */
+  private lastListing: Set<string> | null = null;
+  /**
+   * Called when torrents appear or disappear, so the FUSE mount can drop its
+   * directory cache straight away instead of waiting for it to expire.
+   */
+  onListingChanged: (() => void) | null = null;
 
   /** Per-torrent consecutive failure counter for dead torrent detection. */
   private torrentFailures: Map<string, number> = new Map();
@@ -1598,6 +1612,14 @@ export class WebDAVBridge {
     const downloadUrl = await this.resolveDownloadUrl(dir, file);
 
     if (!downloadUrl) {
+      // A FUSE mount (rclone) reads byte ranges of the real file, so handing it
+      // a different, tiny video would corrupt the read. It needs an error it
+      // can retry. The fallback video only suits a player fetching the URL.
+      if (isRangeOrMountRead(req)) {
+        res.setHeader("Retry-After", "5");
+        res.status(503).send("File temporarily unavailable — retry shortly.");
+        return;
+      }
       // Serve error video fallback instead of a bare 503 text response.
       // Media players (Plex/Jellyfin/Emby) handle a video response gracefully
       // (they'll show "Media not found" to the user) rather than hanging or
@@ -1668,7 +1690,21 @@ export class WebDAVBridge {
 
     this.cache.setTorrentList(dirs);
     this.lastRefresh = new Date().toISOString();
+    this.noteListing(dirs);
     return dirs;
+  }
+
+  /** Fires onListingChanged when the set of torrents differs from the last listing. */
+  private noteListing(dirs: VirtualDirectory[]): void {
+    if (dirs.length === 0) return;
+    const names = new Set(dirs.map((d) => d.name));
+    const previous = this.lastListing;
+    this.lastListing = names;
+    if (!previous || !this.onListingChanged) return;
+    const changed = previous.size !== names.size || [...names].some((n) => !previous.has(n));
+    if (changed) {
+      try { this.onListingChanged(); } catch { /* best effort */ }
+    }
   }
 
   /**

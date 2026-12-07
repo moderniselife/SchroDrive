@@ -28,6 +28,7 @@ import { WebDAVBridge } from "./webdavBridge";
 import type { BridgeStatus } from "./webdavBridge";
 import { waitForBridgeReady } from "./cloudLinks/bridge";
 import { sleep } from "../core/utils";
+import { requestPlexHeal } from "./plexHeal";
 
 // ===========================================================================
 // Module-level State
@@ -548,32 +549,33 @@ export async function refreshProviderMountCache(providerIds?: string[]): Promise
       }
     }
 
-    const rc = getProviderRcloneRcRequest(providerName);
-    if (!rc) continue;
-
-    for (const dir of ["/", "/__all__", "/movies", "/shows"]) {
-      try {
-        const response = await fetch(rc.url, {
-          method: "POST",
-          headers: rc.headers,
-          body: JSON.stringify({ fs: `${providerName}:`, dir, recursive: "false" }),
-          signal: AbortSignal.timeout(5000),
-        });
-        if (!response.ok) {
-          console.warn(
-            `[${new Date().toISOString()}][mount] rclone VFS refresh returned HTTP ${response.status} for ${providerName}${dir}`,
-          );
-          continue;
-        }
-        refreshed = true;
-      } catch (err: any) {
-        console.warn(
-          `[${new Date().toISOString()}][mount] rclone VFS refresh failed for ${providerName}${dir}: ${err?.message || String(err)}`,
-        );
-      }
-    }
+    if (await refreshRcloneVfs(providerName)) refreshed = true;
   }
 
+  return refreshed;
+}
+
+/** Asks a provider's rclone mount to re-read its top-level folders. */
+export async function refreshRcloneVfs(providerName: string): Promise<boolean> {
+  const rc = getProviderRcloneRcRequest(providerName);
+  if (!rc) return false;
+  let refreshed = false;
+  for (const dir of ["/", "/__all__", "/movies", "/shows", "/anime"]) {
+    try {
+      const response = await fetch(rc.url, {
+        method: "POST",
+        headers: rc.headers,
+        body: JSON.stringify({ fs: `${providerName}:`, dir, recursive: "false" }),
+        signal: AbortSignal.timeout(5000),
+      });
+      // A folder the mount hasn't listed yet has nothing to refresh
+      if (response.ok) refreshed = true;
+    } catch (err: any) {
+      console.warn(
+        `[${new Date().toISOString()}][mount] rclone VFS refresh failed for ${providerName}${dir}: ${err?.message || String(err)}`,
+      );
+    }
+  }
   return refreshed;
 }
 
@@ -932,6 +934,65 @@ async function testRemote(remote: string, cfgPath: string): Promise<boolean> {
  * 5. Spawns rclone as a daemon process
  * 6. Performs a best-effort post-mount verification after a short delay
  */
+/** Persistent rclone VFS cache for one mount, kept with the app data so it survives restarts. */
+export function rcloneCacheDir(remote: string): string {
+  return path.resolve(config.dataDir, "rclone-cache", remote.replace(/[:/\\]+/g, "") || "default");
+}
+
+/** True when the user's own flags already include the named rclone option. */
+function hasFlag(args: string[], name: string): boolean {
+  return args.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
+}
+
+/**
+ * rclone flags for a debrid mount. Used for the first mount and every remount
+ * so both behave the same.
+ */
+export function debridMountFlags(remote: string): string[] {
+  const args: string[] = [];
+  if (canAllowOther()) {
+    args.push("--allow-other");
+  } else {
+    console.log(`[${new Date().toISOString()}][mount] skipping --allow-other (no user_allow_other in /etc/fuse.conf)`);
+  }
+  args.push("--allow-non-empty");
+
+  // Apply user-provided mount options or fall back to configured defaults
+  if (config.mountOptions && config.mountOptions.trim()) {
+    args.push(...splitArgs(config.mountOptions));
+  } else {
+    args.push(`--poll-interval=${config.mountPollInterval}`);
+    args.push(`--dir-cache-time=${config.mountDirCacheTime}`);
+    args.push(`--vfs-cache-mode=${config.mountVfsCacheMode}`);
+    args.push(`--buffer-size=${config.mountBufferSize}`);
+    if ((config.mountVfsReadChunkSize || "").trim()) args.push(`--vfs-read-chunk-size=${config.mountVfsReadChunkSize}`);
+    if ((config.mountVfsReadChunkSizeLimit || "").trim()) args.push(`--vfs-read-chunk-size-limit=${config.mountVfsReadChunkSizeLimit}`);
+    if ((config.mountVfsCacheMaxAge || "").trim()) args.push(`--vfs-cache-max-age=${config.mountVfsCacheMaxAge}`);
+    if ((config.mountVfsCacheMaxSize || "").trim()) args.push(`--vfs-cache-max-size=${config.mountVfsCacheMaxSize}`);
+  }
+  // Without this the cache sits in the container's temp space and is lost on
+  // every restart, so already-read parts of files are fetched again
+  if (!hasFlag(args, "cache-dir")) args.push(`--cache-dir=${rcloneCacheDir(remote)}`);
+
+  // Prevent rclone from retrying failed downloads endlessly.
+  // Without limits, a 503 from the debrid bridge causes rclone's VFS cache to
+  // retry in a tight loop, blocking Plex scanner threads in D-state.
+  args.push("--retries", "1");
+  args.push("--low-level-retries", "3");
+
+  // Ownership and permissions presentation for FUSE mount
+  if (typeof config.mountUid === "number") args.push("--uid", String(config.mountUid));
+  if (typeof config.mountGid === "number") args.push("--gid", String(config.mountGid));
+  if ((config.mountDirPerms || "").trim()) args.push(`--dir-perms=${config.mountDirPerms}`);
+  if ((config.mountFilePerms || "").trim()) args.push(`--file-perms=${config.mountFilePerms}`);
+  if (!(config.mountDirPerms || config.mountFilePerms)) args.push("--umask", "0022");
+
+  const logFile = path.join(tmpDir, `rclone-${remote.replace(":", "")}.log`);
+  if (!hasUserLogFlags(config.mountOptions)) args.push("--log-level=INFO");
+  args.push(`--log-file=${logFile}`);
+  return args;
+}
+
 export async function mountVirtualDrive(): Promise<void> {
   // -----------------------------------------------------------------------
   // Phase 0: Force cleanup of all FUSE mounts to clear stale resources and unblock old daemons
@@ -1097,6 +1158,19 @@ export async function mountVirtualDrive(): Promise<void> {
     }
   }
 
+  // When torrents are added or removed, drop rclone's directory cache for that
+  // provider at once, so a long dir cache never hides new or removed items
+  for (const [providerName, bridge] of activeBridges) {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    bridge.onListingChanged = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void refreshRcloneVfs(providerName);
+      }, 5000);
+    };
+  }
+
   // -----------------------------------------------------------------------
   // Phase 2: Build rclone config (uses direct WebDAV or bridge endpoints)
   // -----------------------------------------------------------------------
@@ -1152,59 +1226,8 @@ export async function mountVirtualDrive(): Promise<void> {
       m.path,
       "--config",
       cfg,
+      ...debridMountFlags(m.remote),
     ];
-
-    if (canAllowOther()) {
-      args.push("--allow-other");
-    } else {
-      console.log(`[${new Date().toISOString()}][mount] skipping --allow-other (no user_allow_other in /etc/fuse.conf)`);
-    }
-    args.push("--allow-non-empty");
-
-    // Apply user-provided mount options or fall back to configured defaults
-    if (config.mountOptions && config.mountOptions.trim()) {
-      args.push(...splitArgs(config.mountOptions));
-    } else {
-      args.push(`--poll-interval=${config.mountPollInterval}`);
-      args.push(`--dir-cache-time=${config.mountDirCacheTime}`);
-      args.push(`--vfs-cache-mode=${config.mountVfsCacheMode}`);
-      args.push(`--buffer-size=${config.mountBufferSize}`);
-      if ((config.mountVfsReadChunkSize || "").trim()) args.push(`--vfs-read-chunk-size=${config.mountVfsReadChunkSize}`);
-      if ((config.mountVfsReadChunkSizeLimit || "").trim()) args.push(`--vfs-read-chunk-size-limit=${config.mountVfsReadChunkSizeLimit}`);
-      if ((config.mountVfsCacheMaxAge || "").trim()) args.push(`--vfs-cache-max-age=${config.mountVfsCacheMaxAge}`);
-      if ((config.mountVfsCacheMaxSize || "").trim()) args.push(`--vfs-cache-max-size=${config.mountVfsCacheMaxSize}`);
-    }
-
-    // Prevent rclone from retrying failed downloads endlessly.
-    // Without limits, a 503 from the debrid bridge causes rclone's VFS cache to
-    // retry in a tight loop, blocking Plex scanner threads in D-state.
-    args.push('--retries', '1');
-    args.push('--low-level-retries', '3');
-
-    // Ownership and permissions presentation for FUSE mount
-    if (typeof config.mountUid === "number") {
-      args.push("--uid", String(config.mountUid));
-    }
-    if (typeof config.mountGid === "number") {
-      args.push("--gid", String(config.mountGid));
-    }
-    if ((config.mountDirPerms || "").trim()) {
-      args.push(`--dir-perms=${config.mountDirPerms}`);
-    }
-    if ((config.mountFilePerms || "").trim()) {
-      args.push(`--file-perms=${config.mountFilePerms}`);
-    }
-    // Provide a sensible default umask if no explicit perms given
-    if (!(config.mountDirPerms || config.mountFilePerms)) {
-      args.push("--umask", "0022");
-    }
-
-    // Ensure we capture rclone logs without conflicting with user-provided verbosity
-    const logFile = path.join(tmpDir, `rclone-${m.remote.replace(":", "")}.log`);
-    if (!hasUserLogFlags(config.mountOptions)) {
-      args.push(`--log-level=INFO`);
-    }
-    args.push(`--log-file=${logFile}`);
 
     if (m.provider) {
       const rcArgs = rcloneRcArgs(m.provider);
@@ -1237,7 +1260,7 @@ export async function mountVirtualDrive(): Promise<void> {
       console.log(`[${new Date().toISOString()}][mount] verify ${m.remote} at ${m.path} -> entries=${(items as string[]).length}`);
     } catch (e: any) {
       console.warn(`[${new Date().toISOString()}][mount] verify warning for ${m.remote} at ${m.path}`, { err: e?.message });
-      console.warn(`[${new Date().toISOString()}][mount] mount may still be initialising — see rclone log: ${logFile}`);
+      console.warn(`[${new Date().toISOString()}][mount] mount may still be initialising — see rclone log: ${path.join(tmpDir, `rclone-${m.remote.replace(":", "")}.log`)}`);
     }
   }
 
@@ -1468,8 +1491,20 @@ export async function mountVirtualDrive(): Promise<void> {
         }
 
         // Build rclone mount args — start with defaults, then apply user overrides
+        // A full VFS cache keeps parts of files already read (Plex reads each
+        // file's start and end when it scans), so playback starts from disk
+        // instead of waiting on the server. Remote WebDAV servers can take
+        // several seconds per request, which this hides.
         const defaults: Record<string, string> = {
-          'vfs-cache-mode': 'off',
+          'vfs-cache-mode': 'full',
+          'vfs-cache-max-age': '720h',
+          'vfs-cache-max-size': '50G',
+          'buffer-size': '32M',
+          'vfs-read-chunk-size': '32M',
+          'vfs-read-chunk-size-limit': 'off',
+          // A stalled read fails after 2 minutes of silence instead of holding
+          // the reader (often a Plex scanner) for rclone's default 5 minutes
+          'timeout': '2m',
           'dir-cache-time': '12h',
           'poll-interval': '0',
           'transfers': '4',
@@ -1486,6 +1521,9 @@ export async function mountVirtualDrive(): Promise<void> {
           // Normalise key: strip leading dashes if user accidentally included them
           const key = k.replace(/^-+/, '');
           merged[key] = v;
+        }
+        if (merged['vfs-cache-mode'] !== 'off' && !('cache-dir' in merged)) {
+          merged['cache-dir'] = rcloneCacheDir(`webdav-${mountName}`);
         }
 
         const wdArgs: string[] = [
@@ -1646,7 +1684,13 @@ function startMountHealthMonitor(
 
   console.log(`[${new Date().toISOString()}][mount-health] started monitoring ${mounts.length} mount(s)`);
 
+  // Plex may have scanned while mounts were missing (startup, outage), so ask
+  // it to rescan once everything is reachable again. Only then: a scan while a
+  // mount is down is what marks files unavailable in the first place.
+  let plexHealReason: string | null = "startup";
+
   setInterval(async () => {
+    let allHealthy = true;
     for (const m of mounts) {
       const remoteName = m.remote.replace(":", "");
       const logFile = path.join(tmpDir, `rclone-${remoteName}.log`);
@@ -1707,6 +1751,8 @@ function startMountHealthMonitor(
       // Log errors alone are informational and do NOT affect the counter.
       // If both log errors AND mount inaccessible, escalate faster (2x increment).
       if (mountInaccessible) {
+        allHealthy = false;
+        plexHealReason = plexHealReason ?? `${m.remote} recovered`;
         failureCounts[m.remote] += logHasErrors ? 2 : 1;
         console.warn(
           `[${new Date().toISOString()}][mount-health] ${m.remote} failure streak: ${failureCounts[m.remote]}/${HEALTH_CHECK_FAILURE_THRESHOLD}${logHasErrors ? ' (escalated — log errors + mount inaccessible)' : ''}`
@@ -1727,6 +1773,12 @@ function startMountHealthMonitor(
         }
         failureCounts[m.remote] = 0;
       }
+    }
+
+    if (allHealthy && plexHealReason) {
+      const reason = plexHealReason;
+      plexHealReason = null;
+      void requestPlexHeal(reason).catch(() => {});
     }
   }, HEALTH_CHECK_INTERVAL_MS);
 }
@@ -1772,40 +1824,9 @@ async function attemptRemount(mount: MountTarget, rcloneConfigPath: string): Pro
     args.push(...mount.customArgs);
     console.log(`[${ts()}][mount-health] using stored custom args for ${mount.remote}`);
   } else {
-    // Debrid mount — build args from global config (existing behaviour)
-    if (canAllowOther()) {
-      args.push("--allow-other");
-    }
-    args.push("--allow-non-empty");
-
-    // Apply configured mount options
-    if (config.mountOptions && config.mountOptions.trim()) {
-      args.push(...splitArgs(config.mountOptions));
-    } else {
-      args.push(`--poll-interval=${config.mountPollInterval}`);
-      args.push(`--dir-cache-time=${config.mountDirCacheTime}`);
-      args.push(`--vfs-cache-mode=${config.mountVfsCacheMode}`);
-      args.push(`--buffer-size=${config.mountBufferSize}`);
-      if ((config.mountVfsReadChunkSize || "").trim()) args.push(`--vfs-read-chunk-size=${config.mountVfsReadChunkSize}`);
-      if ((config.mountVfsReadChunkSizeLimit || "").trim()) args.push(`--vfs-read-chunk-size-limit=${config.mountVfsReadChunkSizeLimit}`);
-      if ((config.mountVfsCacheMaxAge || "").trim()) args.push(`--vfs-cache-max-age=${config.mountVfsCacheMaxAge}`);
-      if ((config.mountVfsCacheMaxSize || "").trim()) args.push(`--vfs-cache-max-size=${config.mountVfsCacheMaxSize}`);
-    }
-
-    // Prevent rclone from retrying failed downloads endlessly (mirrors main mount logic)
-    args.push('--retries', '1');
-    args.push('--low-level-retries', '3');
-
-    if (!(config.mountDirPerms || config.mountFilePerms)) {
-      args.push("--umask", "0022");
-    }
-
-    const remoteName = mount.remote.replace(":", "");
-    const logFile = path.join(tmpDir, `rclone-${remoteName}.log`);
-    if (!hasUserLogFlags(config.mountOptions)) {
-      args.push("--log-level=INFO");
-    }
-    args.push(`--log-file=${logFile}`);
+    // Debrid mount — the same flags as the first mount, so a remount keeps
+    // ownership, permissions and the persistent cache
+    args.push(...debridMountFlags(mount.remote));
   }
 
   if (mount.provider) {

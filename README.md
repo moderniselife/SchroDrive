@@ -870,11 +870,11 @@ All configuration is done via environment variables. Below is the complete refer
 | `MOUNT_VFS_CACHE_MODE` | `full` | rclone VFS cache mode |
 | `MOUNT_DIR_CACHE_TIME` | `12h` | Directory cache duration |
 | `MOUNT_POLL_INTERVAL` | `0` | rclone poll interval |
-| `MOUNT_BUFFER_SIZE` | `64M` | Read buffer size |
-| `MOUNT_VFS_READ_CHUNK_SIZE` | — | VFS read chunk size |
-| `MOUNT_VFS_READ_CHUNK_SIZE_LIMIT` | — | VFS read chunk size limit |
-| `MOUNT_VFS_CACHE_MAX_AGE` | — | VFS cache max age |
-| `MOUNT_VFS_CACHE_MAX_SIZE` | — | VFS cache max size |
+| `MOUNT_BUFFER_SIZE` | `32M` | Read buffer size |
+| `MOUNT_VFS_READ_CHUNK_SIZE` | `32M` | VFS read chunk size |
+| `MOUNT_VFS_READ_CHUNK_SIZE_LIMIT` | `off` | VFS read chunk size limit |
+| `MOUNT_VFS_CACHE_MAX_AGE` | `720h` | VFS cache max age |
+| `MOUNT_VFS_CACHE_MAX_SIZE` | `50G` | VFS cache max size |
 | `WEBDAV_BRIDGE_ENABLED` | `true` | Enable API-to-WebDAV bridge |
 | `WEBDAV_BRIDGE_PORT_RD` | `9115` | RealDebrid bridge port |
 | `WEBDAV_BRIDGE_PORT_TB` | `9116` | TorBox bridge port |

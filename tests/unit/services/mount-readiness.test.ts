@@ -28,8 +28,9 @@ describe("shared mount readiness guard", () => {
 
     try {
       await expect(refreshProviderMountCache(["alldebrid"])).resolves.toBe(true);
-      expect(requests).toHaveLength(4);
+      expect(requests).toHaveLength(5);
       expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
+        "/vfs/refresh",
         "/vfs/refresh",
         "/vfs/refresh",
         "/vfs/refresh",
@@ -40,6 +41,7 @@ describe("shared mount readiness guard", () => {
         "/__all__",
         "/movies",
         "/shows",
+        "/anime",
       ]);
       expect(requests.every((request) => JSON.parse(request.body).fs === "alldebrid:")).toBe(true);
       expect(requests.every((request) => JSON.parse(request.body).recursive === "false")).toBe(true);
