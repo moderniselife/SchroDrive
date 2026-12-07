@@ -632,14 +632,30 @@ async function handlePropfind(req: Request, res: Response): Promise<void> {
         return;
       }
 
-      // Expired — return empty and refetch in background (never block)
-      console.log(`[${new Date().toISOString()}]${LOG_PREFIX} PROPFIND cache EXPIRED for ${cacheKey} — returning empty (non-blocking)`);
+      // Expired — serve the old listing and refetch in background (never block).
+      // An empty reply here gets cached by rclone and hides the whole folder.
+      console.log(`[${new Date().toISOString()}]${LOG_PREFIX} PROPFIND cache EXPIRED for ${cacheKey} — serving previous listing`);
       backgroundRefresh(cacheKey, adapter, subPath || undefined, providerType, linkName, basePath);
-      const emptyXml = generatePropfindResponse(basePath, []);
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.status(207).send(emptyXml);
+      res.status(207).send(cached.xml);
       return;
     } else {
+      // Non-HTTP adapters are not pre-warmed, so wait for the real listing
+      // rather than telling rclone the folder is empty.
+      if (providerType !== 'http') {
+        const files = await adapter.listFolder(subPath || undefined);
+        const xml = generatePropfindResponse(basePath, files.map((f: CloudFile) => ({
+          href: `${basePath}/${f.name}`,
+          isDirectory: f.isDirectory,
+          size: f.size,
+          name: f.name,
+        })));
+        propfindCache.set(cacheKey, { xml, fetchedAt: Date.now() });
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+        res.status(207).send(xml);
+        return;
+      }
+
       // Cache MISS — return empty directory immediately, queue background fetch
       // This ensures Plex/rclone scanner threads NEVER block on I/O.
       // Suppress per-request MISS logs — only log a batch summary periodically
