@@ -103,3 +103,12 @@ describe('start warmer and playback', () => {
     expect(slept.filter((ms) => ms === 60_000).length).toBe(2);
   });
 });
+
+describe('start warmer memory', () => {
+  it('keeps only what it needs from each Plex item', async () => {
+    const { compactItem } = await import('../../../src/services/startWarmer');
+    const big = { addedAt: 5, grandparentRatingKey: 'A', parentIndex: 1, index: 2, summary: 'x'.repeat(5000), Media: [{ bitrate: 1, Part: [{ file: '/a.mkv', Stream: [1, 2, 3] }] }] };
+    expect(compactItem(big)).toEqual({ addedAt: 5, grandparentRatingKey: 'A', parentIndex: 1, index: 2, Media: [{ Part: [{ file: '/a.mkv' }] }] });
+    expect(compactItem({ title: 'no file' })).toBeNull();
+  });
+});

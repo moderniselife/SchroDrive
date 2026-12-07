@@ -84,12 +84,22 @@ async function plexPage(pathAndQuery: string): Promise<any> {
   return res.data?.MediaContainer;
 }
 
+/** Just the fields startingFiles needs, so a 270k-episode library isn't held in memory whole. */
+export function compactItem(m: any): any {
+  const file = m?.Media?.[0]?.Part?.[0]?.file;
+  if (!file) return null;
+  return { addedAt: m.addedAt, grandparentRatingKey: m.grandparentRatingKey, parentIndex: m.parentIndex, index: m.index, Media: [{ Part: [{ file }] }] };
+}
+
 async function listAll(sectionKey: string, type: number): Promise<any[]> {
   const items: any[] = [];
   for (let start = 0; ; start += PAGE_SIZE) {
     const mc = await plexPage(`/library/sections/${sectionKey}/all?type=${type}&X-Plex-Container-Start=${start}&X-Plex-Container-Size=${PAGE_SIZE}`);
     const page: any[] = mc?.Metadata || [];
-    items.push(...page);
+    for (const m of page) {
+      const c = compactItem(m);
+      if (c) items.push(c);
+    }
     if (page.length < PAGE_SIZE) break;
   }
   return items;
@@ -101,7 +111,16 @@ export async function plexStartingFiles(): Promise<string[]> {
   const movies: any[] = [], episodes: any[] = [];
   for (const s of sections) {
     if (s.type === "movie") movies.push(...await listAll(String(s.key), 1));
-    else if (s.type === "show") episodes.push(...await listAll(String(s.key), 4));
+    else if (s.type === "show") {
+      // Keep only each show's earliest episode as we go
+      const first = new Map<string, any>();
+      for (const e of await listAll(String(s.key), 4)) {
+        const key = String(e.grandparentRatingKey ?? "");
+        const cur = first.get(key);
+        if (Number(e.parentIndex) >= 1 && (!cur || Number(e.parentIndex) < Number(cur.parentIndex) || (Number(e.parentIndex) === Number(cur.parentIndex) && Number(e.index) < Number(cur.index)))) first.set(key, e);
+      }
+      episodes.push(...first.values());
+    }
   }
   return startingFiles(movies, episodes);
 }
