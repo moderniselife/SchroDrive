@@ -973,6 +973,7 @@ deletion transition.
 | `ORGANIZER_MODE` | `symlink` | `symlink`, `copy`, or `move` |
 | `ORGANIZER_FILENAME_MODE` | `canonical` | `canonical` keeps the existing name; `original` preserves the source release basename |
 | `ORG_SCAN_INTERVAL_S` | `300` | Organiser scan interval (seconds) |
+| `ORG_MAX_FILES` | `100000` | Most files the organizer handles per pass; it warns when it reaches this |
 
 ### 🔍 Dead Scanner
 

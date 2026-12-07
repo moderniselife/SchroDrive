@@ -15,6 +15,7 @@
  * @module organizer
  */
 
+import { getCacheEntry, setCacheEntry } from "../core/db";
 import { nonOverlapping } from "../core/utils";
 import * as fs from "fs";
 import * as fsp from "fs/promises";
@@ -537,8 +538,8 @@ async function tmdbSearch(title: string, prefer: "tv" | "movie", year?: number):
         canonicalYear: best.first_air_date ? Number(String(best.first_air_date).slice(0, 4)) : year,
       };
     }
-  } catch (_e) {
-    return {};
+  } catch (e) {
+    throw e;
   }
 }
 
@@ -574,8 +575,8 @@ async function tvmazeSearch(title: string, year?: number): Promise<{
     const name = best.name || title;
     const premiered = best.premiered ? Number(String(best.premiered).slice(0, 4)) : year;
     return { confirmedType: "tv", canonicalTitle: name, canonicalYear: premiered };
-  } catch (_e) {
-    return {};
+  } catch (e) {
+    throw e;
   }
 }
 
@@ -611,9 +612,81 @@ async function itunesMovieSearch(title: string, year?: number): Promise<{
     const name = best.trackName || title;
     const y = best.releaseDate ? new Date(best.releaseDate).getFullYear() : year;
     return { confirmedType: "movie", canonicalTitle: name, canonicalYear: y };
-  } catch (_e) {
+  } catch (e) {
+    throw e;
+  }
+}
+
+// ===========================================================================
+// Cached lookups
+// ===========================================================================
+
+type Meta = { confirmedType?: MediaType; canonicalTitle?: string; canonicalYear?: number };
+/** A found title rarely changes; a miss is retried sooner in case the database catches up. */
+const META_HIT_MS = 30 * 24 * 60 * 60 * 1000;
+const META_MISS_MS = 3 * 24 * 60 * 60 * 1000;
+const metaMemo = new Map<string, Meta>();
+/** Set once TMDB rejects the key (401), so a wrong key costs one request, not one per file. */
+let tmdbRejected = false;
+
+/**
+ * Looks a title up once and remembers the answer (memory and SQLite), so a
+ * library of thousands of files doesn't re-query TMDB/TVMaze/iTunes for every
+ * file on every pass. A lookup that fails (network, rate limit) isn't
+ * remembered and is tried again next pass.
+ */
+export async function cachedMeta(kind: "movie" | "tv", title: string, year: number | undefined, lookup: () => Promise<Meta>): Promise<Meta> {
+  const key = `meta:${kind}:${title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()}:${year || ""}`;
+  const memo = metaMemo.get(key);
+  if (memo) return memo;
+  const stored = getCacheEntry(key);
+  if (stored) {
+    try {
+      const meta = JSON.parse(stored) as Meta;
+      metaMemo.set(key, meta);
+      return meta;
+    } catch { /* re-fetch */ }
+  }
+  try {
+    const meta = await lookup();
+    metaMemo.set(key, meta);
+    setCacheEntry(key, JSON.stringify(meta), Date.now() + (meta.canonicalTitle ? META_HIT_MS : META_MISS_MS));
+    return meta;
+  } catch {
     return {};
   }
+}
+
+function tmdbUsable(): boolean {
+  return !!config.tmdbApiKey && !tmdbRejected;
+}
+
+async function withTmdbFallback(tmdb: () => Promise<Meta>, fallback: () => Promise<Meta>): Promise<Meta> {
+  if (!tmdbUsable()) return fallback();
+  try {
+    return await tmdb();
+  } catch (err: any) {
+    if (err?.response?.status === 401) {
+      tmdbRejected = true;
+      console.warn(`[${new Date().toISOString()}][organize] TMDB rejected TMDB_API_KEY (401); using TVMaze and iTunes instead until restart. Set a valid key to use TMDB.`);
+      return fallback();
+    }
+    throw err;
+  }
+}
+
+function movieMeta(title: string, year?: number): Promise<Meta> {
+  return cachedMeta("movie", title, year, () => withTmdbFallback(() => tmdbSearch(title, "movie", year), () => itunesMovieSearch(title, year)));
+}
+
+function showMeta(title: string, year?: number): Promise<Meta> {
+  return cachedMeta("tv", title, year, () => withTmdbFallback(() => tmdbSearch(title, "tv", year), () => tvmazeSearch(title, year)));
+}
+
+/** Test hook. */
+export function resetOrganizerLookups(): void {
+  metaMemo.clear();
+  tmdbRejected = false;
 }
 
 // ===========================================================================
@@ -1067,11 +1140,11 @@ export function providerMediaKey(mountBase: string, source: string): string {
  *
  * @param opts - Optional configuration for the scan.
  * @param opts.dryRun - If `true`, log actions but don't create symlinks.
- * @param opts.limit - Maximum number of files to process (default: 10000).
+ * @param opts.limit - Maximum number of files to process (default: ORG_MAX_FILES or 100000).
  */
 export async function organizeOnce(opts?: { dryRun?: boolean; limit?: number }) {
   const dryRun = !!opts?.dryRun;
-  const limit = opts?.limit ?? 10000;
+  const limit = opts?.limit ?? (Number(process.env.ORG_MAX_FILES) || 100000);
 
   const mountStatuses = await getConfiguredMountReadiness();
   const readinessByPath = new Map(
@@ -1163,6 +1236,9 @@ export async function organizeOnce(opts?: { dryRun?: boolean; limit?: number }) 
     } catch (_) { /* ignore — directory may not exist yet */ }
   }
   console.log(`[${new Date().toISOString()}][organize] scan`, { roots, files: files.length });
+  if (files.length >= limit) {
+    console.warn(`[${new Date().toISOString()}][organize] stopped at ${limit} files; the rest aren't organized. Raise ORG_MAX_FILES to include them.`);
+  }
 
   // Filesystem traversal order is not stable across providers/filesystems.
   // Sorting makes collision assignment deterministic for a given source set.
@@ -1186,15 +1262,11 @@ export async function organizeOnce(opts?: { dryRun?: boolean; limit?: number }) 
 
     // Enrich parsed results with metadata from external APIs
     if (parsed.type === "movie" && parsed.title) {
-      const meta = config.tmdbApiKey
-        ? await tmdbSearch(parsed.title, "movie", parsed.year)
-        : await itunesMovieSearch(parsed.title, parsed.year);
+      const meta = await movieMeta(parsed.title, parsed.year);
       if (meta.canonicalTitle) parsed.title = cleanShowName(meta.canonicalTitle);
       if (meta.canonicalYear) parsed.year = meta.canonicalYear;
     } else if (parsed.type === "tv" && parsed.show) {
-      const meta = config.tmdbApiKey
-        ? await tmdbSearch(parsed.show, "tv", parsed.year)
-        : await tvmazeSearch(parsed.show, parsed.year);
+      const meta = await showMeta(parsed.show, parsed.year);
       if (meta.canonicalTitle) parsed.show = cleanShowName(meta.canonicalTitle);
       if (meta.canonicalYear) parsed.year = meta.canonicalYear;
     } else if (parsed.type === "unknown") {
@@ -1207,10 +1279,7 @@ export async function organizeOnce(opts?: { dryRun?: boolean; limit?: number }) 
 
       const tryGuess = async (g: string | undefined) => {
         if (!g) return null as any;
-        const meta = config.tmdbApiKey
-          ? await tmdbSearch(g, "movie")
-          : await itunesMovieSearch(g);
-        return meta;
+        return movieMeta(g);
       };
 
       let meta = await tryGuess(guess1);
