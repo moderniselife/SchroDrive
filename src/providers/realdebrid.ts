@@ -13,7 +13,7 @@
  * @module providers/realdebrid
  */
 
-import { listableRDFiles } from "../core/rdLinks";
+import { listableRDFiles, rememberRDLinks } from "../core/rdLinks";
 import { titleMatchesTorrent } from '../core/titleMatch';
 import { axiosIPv4 } from '../core/httpClient';
 import { sanitiseName } from '../core/utils';
@@ -769,6 +769,7 @@ export class RealDebridProvider implements DebridProvider {
 
       const files: any[] = Array.isArray(res?.data?.files) ? res.data.files : [];
       const links: string[] = Array.isArray(res?.data?.links) ? res.data.links : [];
+      rememberRDLinks(torrentId, links);
 
       // Build the virtual file list from selected files
       // The links[] array maps 1:1 to selected files (files with selected === 1)
@@ -792,6 +793,7 @@ export class RealDebridProvider implements DebridProvider {
           name: sanitiseName(fileName),
           size: typeof f.bytes === 'number' ? f.bytes : 0,
           linkIndex,
+          link: links[linkIndex],
         };
       });
     } catch (err: any) {

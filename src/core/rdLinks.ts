@@ -85,6 +85,8 @@ const archivedTorrents = new Map<string, string>();
 export function resetRDLinks(): void {
   linkIsArchive.clear();
   archivedTorrents.clear();
+  rdLinksCache?.clear();
+  distrusted?.clear();
 }
 
 export function noteArchivedTorrent(id: string, name: string): boolean {
@@ -96,4 +98,39 @@ export function noteArchivedTorrent(id: string, name: string): boolean {
 /** Torrents RD has packed into archives (id → name), as seen by listings so far. */
 export function archivedRDTorrents(): Map<string, string> {
   return new Map(archivedTorrents);
+}
+
+/**
+ * Each torrent's links, from the last /torrents/info answer. A finished
+ * torrent's links never change, so pressing Play doesn't need to ask RD for
+ * the torrent again before unrestricting: one API call (and rate-limit slot)
+ * less on every cold start.
+ */
+const rdLinksCache = new Map<string, { links: string[]; at: number }>();
+const RD_LINKS_TTL_MS = 6 * 60 * 60 * 1000;
+
+export function rememberRDLinks(torrentId: string, links: string[], now = Date.now()): void {
+  if (links.length) rdLinksCache.set(torrentId, { links, at: now });
+}
+
+export function knownRDLinks(torrentId: string, now = Date.now()): string[] | null {
+  const e = rdLinksCache.get(torrentId);
+  if (!e || now - e.at > RD_LINKS_TTL_MS) return null;
+  return e.links;
+}
+
+export function forgetRDLinks(torrentId: string): void {
+  rdLinksCache.delete(torrentId);
+}
+
+
+const distrusted = new Set<string>();
+
+/** A stored link failed once for this torrent; look it up afresh from now on. */
+export function distrustStoredLink(torrentId: string): void {
+  distrusted.add(torrentId);
+}
+
+export function distrustedStoredLink(torrentId: string): boolean {
+  return distrusted.has(torrentId);
 }

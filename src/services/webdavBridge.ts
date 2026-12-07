@@ -39,7 +39,7 @@ import {
   setCacheEntry,
   deleteCacheEntry,
 } from "../core/db";
-import { listableRDFiles, rdLinkMismatch, noteArchivedTorrent } from "../core/rdLinks";
+import { listableRDFiles, rdLinkMismatch, noteArchivedTorrent, rememberRDLinks, knownRDLinks, forgetRDLinks, distrustStoredLink, distrustedStoredLink } from "../core/rdLinks";
 import { UnplayableTorrentError, TransientResolutionError, isTransientResolutionFailure } from "../core/errors";
 import {
   classifyTorrent,
@@ -110,6 +110,8 @@ interface VirtualFile {
   size: number;
   /** Index of this file's corresponding link in the torrent's `links[]` array (RD only). */
   linkIndex?: number;
+  /** The RD link itself, stored with the file list so Play needs no torrent lookup. */
+  link?: string;
 }
 
 /** Generic cache entry with expiry tracking. */
@@ -754,6 +756,7 @@ async function fetchRDTorrentFiles(torrentId: string): Promise<VirtualFile[]> {
 
     const files: any[] = Array.isArray(res?.data?.files) ? res.data.files : [];
     const links: string[] = Array.isArray(res?.data?.links) ? res.data.links : [];
+    rememberRDLinks(torrentId, links);
 
     // Build the virtual file list from selected files
     // The links[] array maps 1:1 to selected files (files with selected === 1)
@@ -779,6 +782,7 @@ async function fetchRDTorrentFiles(torrentId: string): Promise<VirtualFile[]> {
         name: sanitiseName(fileName),
         size: typeof f.bytes === 'number' ? f.bytes : 0,
         linkIndex,
+        link: links[linkIndex],
       };
     });
   } catch (err: any) {
@@ -799,7 +803,7 @@ async function fetchRDTorrentFiles(torrentId: string): Promise<VirtualFile[]> {
  * @param linkIndex - The index into the torrent's `links[]` array.
  * @returns The direct download URL, or null on failure.
  */
-async function resolveRDDownloadUrl(torrentId: string, linkIndex: number, expected?: { name?: string; size?: number }): Promise<string | null> {
+export async function resolveRDDownloadUrl(torrentId: string, linkIndex: number, expected?: { name?: string; size?: number; link?: string }): Promise<string | null> {
   const providerName = "realdebrid";
 
   const downloadToken = tokenRotator.getDownloadToken(providerName) || config.rdAccessToken;
@@ -809,18 +813,23 @@ async function resolveRDDownloadUrl(torrentId: string, linkIndex: number, expect
     await playbackSlot(providerName);
   }
 
-  await rateLimiter.throttle(providerName);
-
-
   const base = (config.rdApiBase || "https://api.real-debrid.com/rest/1.0").replace(/\/$/, "");
 
   try {
-    // First, get the torrent info to retrieve the link
-    const infoUrl = `${base}/torrents/info/${encodeURIComponent(torrentId)}`;
-    const infoRes = await axiosIPv4.get(infoUrl, { headers: rdHeaders(downloadToken), timeout: 30000 });
-    rateLimiter.recordSuccess(providerName);
-
-    const links: string[] = Array.isArray(infoRes?.data?.links) ? infoRes.data.links : [];
+    // The link: stored with the file list, known from the listing, or ask RD
+    let links = knownRDLinks(torrentId) ?? [];
+    if (!links[linkIndex] && expected?.link && !distrustedStoredLink(torrentId)) {
+      links = [];
+      links[linkIndex] = expected.link;
+    }
+    if (linkIndex < 0 || linkIndex >= links.length || !links[linkIndex]) {
+      await rateLimiter.throttle(providerName);
+      const infoUrl = `${base}/torrents/info/${encodeURIComponent(torrentId)}`;
+      const infoRes = await axiosIPv4.get(infoUrl, { headers: rdHeaders(downloadToken), timeout: 30000 });
+      rateLimiter.recordSuccess(providerName);
+      links = Array.isArray(infoRes?.data?.links) ? infoRes.data.links : [];
+      rememberRDLinks(torrentId, links);
+    }
     if (linkIndex < 0 || linkIndex >= links.length) {
       throw new UnplayableTorrentError(`Link index ${linkIndex} out of range (${links.length} links) for torrent ${torrentId}`);
     }
@@ -853,6 +862,8 @@ async function resolveRDDownloadUrl(torrentId: string, linkIndex: number, expect
     return downloadUrl;
   } catch (err: any) {
     if (err instanceof UnplayableTorrentError) throw err;
+    forgetRDLinks(torrentId); // ask RD afresh next time, in case the links changed
+    distrustStoredLink(torrentId);
     const errorMsg = err?.message || String(err);
     const status = err?.response?.status;
     const isRotated = downloadToken !== config.rdAccessToken;
@@ -2004,7 +2015,7 @@ export class WebDAVBridge {
             if (typeof file.linkIndex !== "number") {
               throw new UnplayableTorrentError(`No link index for file ${file.name} in torrent ${dir.name}`);
             }
-            return resolveRDDownloadUrl(dir.id, file.linkIndex, { name: file.name, size: file.size });
+            return resolveRDDownloadUrl(dir.id, file.linkIndex, { name: file.name, size: file.size, link: file.link });
           } else {
             return resolveTBDownloadUrl(dir.id, file.id);
           }
