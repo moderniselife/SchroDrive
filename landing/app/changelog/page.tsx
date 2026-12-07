@@ -34,6 +34,25 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.14.0',
+    date: '2026-12-08',
+    emoji: '🍿',
+    tagline: 'pick anything and press Play',
+    changes: [
+      { category: 'Added', text: 'Every title starts fast: the start of every movie and each show\'s first episode is cached in the background (CACHE_PREWARM)' },
+      { category: 'Added', text: 'Warm-up covers every Plex user: owner, Home profiles and shared friends, plus the next episode' },
+      { category: 'Added', text: 'Self-checking playback: random titles are test-read and broken files sent to Plex to rescan' },
+      { category: 'Added', text: 'schrodrive doctor, a Health page, playback settings in the GUI, and an update guard that holds Watchtower while someone is watching' },
+      { category: 'Added', text: 'Daily database backups with automatic recovery from a damaged database' },
+      { category: 'Fixed', text: 'Recovery rescans only the folders Plex marks unavailable instead of whole libraries; restarts and reboots no longer mark the library unavailable' },
+      { category: 'Fixed', text: 'Real-Debrid season packs served as one .rar are detected and hidden instead of failing on Play' },
+      { category: 'Fixed', text: 'Show packs named like movies (American Dad!, BoJack Horseman) are listed as shows with every episode' },
+      { category: 'Fixed', text: 'Dead download links are replaced, titles are no longer added twice, and TorBox lists all torrents' },
+      { category: 'Performance', text: 'TorBox requests every 300 ms instead of 5 s; organizer lookups cached; database no longer grows without limit' },
+      { category: 'Fixed', text: 'Security: the config API no longer returns keys in plain text or answers every website' },
+    ],
+  },
+  {
     version: 'v0.13.0',
     date: '2026-12-07',
     emoji: '⚡',

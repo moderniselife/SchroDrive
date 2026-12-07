@@ -37,7 +37,9 @@ import {
   getDeadTorrent,
   getCacheEntry,
   setCacheEntry,
+  deleteCacheEntry,
 } from "../core/db";
+import { listableRDFiles, rdLinkMismatch, noteArchivedTorrent, rememberRDLinks, knownRDLinks, forgetRDLinks, distrustStoredLink, distrustedStoredLink } from "../core/rdLinks";
 import { UnplayableTorrentError, TransientResolutionError, isTransientResolutionFailure } from "../core/errors";
 import {
   classifyTorrent,
@@ -92,6 +94,8 @@ interface VirtualDirectory {
   name: string;
   /** Original unsanitised torrent name. */
   originalName: string;
+  /** When the torrent was added (ms since epoch); keeps listing dates stable. */
+  modified?: number;
   /** Files within this torrent. */
   files: VirtualFile[];
 }
@@ -106,6 +110,8 @@ interface VirtualFile {
   size: number;
   /** Index of this file's corresponding link in the torrent's `links[]` array (RD only). */
   linkIndex?: number;
+  /** The RD link itself, stored with the file list so Play needs no torrent lookup. */
+  link?: string;
 }
 
 /** Generic cache entry with expiry tracking. */
@@ -158,6 +164,15 @@ const LOG_PREFIX = "webdav-bridge";
  * @param message - The log message.
  * @param data - Optional structured data to include.
  */
+/**
+ * Per-request lines (every PROPFIND and file open) are only logged with
+ * WEBDAV_BRIDGE_VERBOSE=true: a Plex scan makes hundreds a minute.
+ */
+const VERBOSE = process.env.WEBDAV_BRIDGE_VERBOSE === "true";
+function logRequest(provider: string, message: string): void {
+  if (VERBOSE) log(provider, message);
+}
+
 function log(provider: string, message: string, data?: Record<string, unknown>): void {
   const prefix = `[${new Date().toISOString()}][${LOG_PREFIX}][${provider}]`;
   if (data) {
@@ -327,6 +342,7 @@ function buildNestedFileResponses(
         responses.push(buildCollectionResponse(
           `${baseHref}/${encodeWebDavPath(collectionPath)}/`,
           childName,
+          lastModified,
         ));
       }
       continue;
@@ -351,13 +367,14 @@ function buildNestedFileResponses(
  * @param displayName - The human-readable directory name.
  * @returns An XML string representing the directory response.
  */
-function buildCollectionResponse(href: string, displayName: string): string {
+function buildCollectionResponse(href: string, displayName: string, lastModified?: string): string {
   return `  <D:response>
     <D:href>${xmlEscape(href)}</D:href>
     <D:propstat>
       <D:prop>
         <D:resourcetype><D:collection/></D:resourcetype>
-        <D:displayname>${xmlEscape(displayName)}</D:displayname>
+        <D:displayname>${xmlEscape(displayName)}</D:displayname>${lastModified ? `
+        <D:getlastmodified>${lastModified}</D:getlastmodified>` : ""}
       </D:prop>
       <D:status>HTTP/1.1 200 OK</D:status>
     </D:propstat>
@@ -522,6 +539,10 @@ class BridgeCache {
    * @param torrentId - The torrent identifier.
    * @param files - The virtual file listing to cache.
    */
+  forgetTorrentInfo(torrentId: string): void {
+    this.torrentInfoCache.delete(torrentId);
+  }
+
   setTorrentInfo(torrentId: string, files: VirtualFile[]): void {
     if (files && files.length > 0) {
       this.staleTorrentInfo.set(torrentId, files);
@@ -610,6 +631,16 @@ class BridgeCache {
     }
     return count;
   }
+
+  /** Drops a download URL, fresh and stale (the CDN rejected it). */
+  forgetDownloadUrl(key: string): void {
+    this.downloadUrlCache.delete(key);
+    this.staleDownloadUrls.delete(key);
+    this.urlCheckedAt.delete(key);
+  }
+
+  /** Last time a cached URL was confirmed to work, keyed like the URL cache. */
+  readonly urlCheckedAt: Map<string, number> = new Map();
 
   /** Clears all cached data. */
   clear(): void {
@@ -725,34 +756,35 @@ async function fetchRDTorrentFiles(torrentId: string): Promise<VirtualFile[]> {
 
     const files: any[] = Array.isArray(res?.data?.files) ? res.data.files : [];
     const links: string[] = Array.isArray(res?.data?.links) ? res.data.links : [];
+    rememberRDLinks(torrentId, links);
 
     // Build the virtual file list from selected files
     // The links[] array maps 1:1 to selected files (files with selected === 1)
     // IMPORTANT: Only include files that have a corresponding link.
     // If links.length < selectedFiles.length, RD didn't cache all files.
-    const selectedFiles = files.filter((f) => f.selected === 1);
-    let linkIdx = 0;
+    const mapped = await listableRDFiles(torrentId, String(res?.data?.filename || torrentId), files, links, async (link) => {
+      await rateLimiter.throttle(providerName);
+      const params = new URLSearchParams();
+      params.set("link", link);
+      const r = await axiosIPv4.post(`${base}/unrestrict/check`, params, {
+        headers: { ...rdHeaders(), "Content-Type": "application/x-www-form-urlencoded" },
+        timeout: 20000,
+      });
+      rateLimiter.recordSuccess(providerName);
+      return r.data || {};
+    }, (msg) => logWarn(providerName, msg));
 
-    const result: VirtualFile[] = [];
-    for (const f of selectedFiles) {
-      if (linkIdx >= links.length) {
-        // No more links available — remaining files can't be downloaded
-        logWarn(providerName, `Torrent ${torrentId}: ${selectedFiles.length} selected files but only ${links.length} link(s) — skipping ${selectedFiles.length - linkIdx} file(s)`);
-        break;
-      }
-
+    return mapped.map(({ file: f, linkIndex }) => {
       const pathParts = String(f.path || '').split('/').filter(Boolean);
       const fileName = pathParts[pathParts.length - 1] || `file_${f.id}`;
-
-      result.push({
+      return {
         id: String(f.id),
         name: sanitiseName(fileName),
         size: typeof f.bytes === 'number' ? f.bytes : 0,
-        linkIndex: linkIdx,
-      });
-      linkIdx++;
-    }
-    return result;
+        linkIndex,
+        link: links[linkIndex],
+      };
+    });
   } catch (err: any) {
     const errorMsg = err?.message || String(err);
     if (rateLimiter.isRateLimitError(err) || err?.response?.status === 429) {
@@ -771,7 +803,7 @@ async function fetchRDTorrentFiles(torrentId: string): Promise<VirtualFile[]> {
  * @param linkIndex - The index into the torrent's `links[]` array.
  * @returns The direct download URL, or null on failure.
  */
-async function resolveRDDownloadUrl(torrentId: string, linkIndex: number): Promise<string | null> {
+export async function resolveRDDownloadUrl(torrentId: string, linkIndex: number, expected?: { name?: string; size?: number; link?: string }): Promise<string | null> {
   const providerName = "realdebrid";
 
   const downloadToken = tokenRotator.getDownloadToken(providerName) || config.rdAccessToken;
@@ -781,18 +813,23 @@ async function resolveRDDownloadUrl(torrentId: string, linkIndex: number): Promi
     await playbackSlot(providerName);
   }
 
-  await rateLimiter.throttle(providerName);
-
-
   const base = (config.rdApiBase || "https://api.real-debrid.com/rest/1.0").replace(/\/$/, "");
 
   try {
-    // First, get the torrent info to retrieve the link
-    const infoUrl = `${base}/torrents/info/${encodeURIComponent(torrentId)}`;
-    const infoRes = await axiosIPv4.get(infoUrl, { headers: rdHeaders(downloadToken), timeout: 30000 });
-    rateLimiter.recordSuccess(providerName);
-
-    const links: string[] = Array.isArray(infoRes?.data?.links) ? infoRes.data.links : [];
+    // The link: stored with the file list, known from the listing, or ask RD
+    let links = knownRDLinks(torrentId) ?? [];
+    if (!links[linkIndex] && expected?.link && !distrustedStoredLink(torrentId)) {
+      links = [];
+      links[linkIndex] = expected.link;
+    }
+    if (linkIndex < 0 || linkIndex >= links.length || !links[linkIndex]) {
+      await rateLimiter.throttle(providerName);
+      const infoUrl = `${base}/torrents/info/${encodeURIComponent(torrentId)}`;
+      const infoRes = await axiosIPv4.get(infoUrl, { headers: rdHeaders(downloadToken), timeout: 30000 });
+      rateLimiter.recordSuccess(providerName);
+      links = Array.isArray(infoRes?.data?.links) ? infoRes.data.links : [];
+      rememberRDLinks(torrentId, links);
+    }
     if (linkIndex < 0 || linkIndex >= links.length) {
       throw new UnplayableTorrentError(`Link index ${linkIndex} out of range (${links.length} links) for torrent ${torrentId}`);
     }
@@ -816,10 +853,17 @@ async function resolveRDDownloadUrl(torrentId: string, linkIndex: number): Promi
       logError(providerName, `Unrestrict returned no download URL for torrent ${torrentId}, link ${linkIndex}`);
       return null;
     }
+    const mismatch = rdLinkMismatch(expected?.name, expected?.size, unrestrictRes?.data || {});
+    if (mismatch) {
+      // An archive means the whole torrent is unusable; a wrong-sized file is one bad mapping
+      throw new UnplayableTorrentError(mismatch.includes("archive") ? mismatch : `per-file: ${mismatch}`);
+    }
 
     return downloadUrl;
   } catch (err: any) {
     if (err instanceof UnplayableTorrentError) throw err;
+    forgetRDLinks(torrentId); // ask RD afresh next time, in case the links changed
+    distrustStoredLink(torrentId);
     const errorMsg = err?.message || String(err);
     const status = err?.response?.status;
     const isRotated = downloadToken !== config.rdAccessToken;
@@ -994,6 +1038,46 @@ async function resolveTBDownloadUrl(torrentId: string, fileId: string): Promise<
  * // rclone can now mount http://localhost:9115 as a WebDAV remote
  * ```
  */
+/**
+ * Fallback date for torrents whose provider gives none. Any fixed date works:
+ * what matters is that it never changes, because rclone discards its cached
+ * copy of a file whose date changes, and Plex re-checks every folder whose
+ * date changes. (Listings used to report "now" for everything.)
+ */
+const FALLBACK_MODIFIED = Date.UTC(2000, 0, 1);
+
+export function torrentModified(dir: { modified?: number }): string {
+  return new Date(dir.modified || FALLBACK_MODIFIED).toUTCString();
+}
+
+/**
+ * Date for a folder of torrents: its newest torrent, or the last time a
+ * torrent was added or removed if that is later, so removals show up too.
+ */
+export function folderModified(dirs: Array<{ modified?: number }>, listingChangedAt = 0): string {
+  let newest = listingChangedAt;
+  for (const d of dirs) newest = Math.max(newest, d.modified || FALLBACK_MODIFIED);
+  return new Date(newest || FALLBACK_MODIFIED).toUTCString();
+}
+
+/** How long a working download link is trusted before it is checked again. */
+export const URL_RECHECK_MS = Number(process.env.WEBDAV_URL_RECHECK_S || 900) * 1000;
+
+/**
+ * Asks the CDN for the first byte of a download link. "dead" only for answers
+ * that mean the link itself is gone (401/403/404/410); anything else,
+ * including timeouts, counts as "ok" so a slow CDN never drops a good link.
+ */
+export async function probeDownloadUrl(url: string, timeoutMs = 5000): Promise<"ok" | "dead"> {
+  try {
+    const res = await fetch(url, { headers: { Range: "bytes=0-0" }, redirect: "follow", signal: AbortSignal.timeout(timeoutMs) });
+    try { await res.body?.cancel(); } catch { /* ignore */ }
+    return [401, 403, 404, 410].includes(res.status) ? "dead" : "ok";
+  } catch {
+    return "ok";
+  }
+}
+
 /** True for requests from an rclone mount or for a byte range of the file. */
 export function isRangeOrMountRead(req: { headers: Record<string, any> }): boolean {
   const ua = String(req.headers["user-agent"] || "").toLowerCase();
@@ -1007,6 +1091,8 @@ export class WebDAVBridge {
   private readonly cache: BridgeCache;
   private server: http.Server | null = null;
   private lastRefresh: string | null = null;
+  /** When torrents were last added or removed (0 = not since start). */
+  private listingChangedAt = 0;
   /** Names in the last listing, used to notice torrents being added or removed. */
   private lastListing: Set<string> | null = null;
   /**
@@ -1014,6 +1100,8 @@ export class WebDAVBridge {
    * directory cache straight away instead of waiting for it to expire.
    */
   onListingChanged: (() => void) | null = null;
+  /** Categories worked out from a torrent's files (see categoryOf). */
+  private categoryMemo: Map<string, MediaCategory> = new Map();
 
   /** Per-torrent consecutive failure counter for dead torrent detection. */
   private torrentFailures: Map<string, number> = new Map();
@@ -1256,22 +1344,22 @@ export class WebDAVBridge {
   private async handlePropfind(req: Request, res: Response): Promise<void> {
     const path = decodeURIComponent(req.path).replace(/\/+$/, "") || "/";
     const depth = req.headers["depth"] || "1";
-    const lastModified = new Date().toUTCString();
-
-    log(this.provider, `PROPFIND ${path} (depth: ${depth})`);
+    logRequest(this.provider, `PROPFIND ${path} (depth: ${depth})`);
 
     // Root directory — list category directories
     if (path === "/" || path === "") {
       const responses: string[] = [];
 
+      const allDirs = await this.getDirectories();
+      const rootModified = folderModified(allDirs, this.listingChangedAt);
       // Always include the root collection itself
-      responses.push(buildCollectionResponse("/", ""));
+      responses.push(buildCollectionResponse("/", "", rootModified));
 
       // If depth > 0, include category directories
       if (depth !== "0") {
         for (const view of MEDIA_VIEWS) {
           const href = `/${encodeURIComponent(view)}/`;
-          responses.push(buildCollectionResponse(href, view));
+          responses.push(buildCollectionResponse(href, view, folderModified(this.filterDirectoriesByView(allDirs, view), this.listingChangedAt)));
         }
       }
 
@@ -1299,13 +1387,13 @@ export class WebDAVBridge {
 
         // Include the category directory itself
         const categoryHref = `/${encodeURIComponent(view)}/`;
-        responses.push(buildCollectionResponse(categoryHref, view));
+        responses.push(buildCollectionResponse(categoryHref, view, folderModified(filteredDirs, this.listingChangedAt)));
 
         // If depth > 0, include torrent directories
         if (depth !== "0") {
           for (const dir of filteredDirs) {
             const href = `/${encodeURIComponent(view)}/${encodeURIComponent(dir.name)}/`;
-            responses.push(buildCollectionResponse(href, dir.name));
+            responses.push(buildCollectionResponse(href, dir.name, torrentModified(dir)));
           }
         }
 
@@ -1337,7 +1425,7 @@ export class WebDAVBridge {
 
         // Include the directory itself
         const dirHref = `/${encodeURIComponent(view)}/${encodeURIComponent(dir.name)}/`;
-        responses.push(buildCollectionResponse(dirHref, dir.name));
+        responses.push(buildCollectionResponse(dirHref, dir.name, torrentModified(dir)));
 
         // If depth > 0, include files
         if (depth !== "0") {
@@ -1345,7 +1433,7 @@ export class WebDAVBridge {
             `/${encodeURIComponent(view)}/${encodeURIComponent(dir.name)}`,
             dir.name,
             files,
-            lastModified,
+            torrentModified(dir),
           ));
         }
 
@@ -1373,12 +1461,13 @@ export class WebDAVBridge {
         const responses = [buildCollectionResponse(
           `${baseHref}/${encodeWebDavPath(relativePath)}/`,
           relativePath.split("/").pop() || relativePath,
+          torrentModified(dir),
         )];
         responses.push(...buildNestedFileResponses(
           baseHref,
           dir.name,
           files,
-          lastModified,
+          torrentModified(dir),
           relativePath,
         ));
         res.status(207);
@@ -1394,7 +1483,7 @@ export class WebDAVBridge {
 
       const relativeFilePath = webDavRelativeFilePath(dir.name, file.name);
       const fileHref = `/${encodeURIComponent(view)}/${encodeURIComponent(dir.name)}/${encodeWebDavPath(relativeFilePath)}`;
-      const responses = [buildFileResponse(fileHref, file.name, file.size, lastModified)];
+      const responses = [buildFileResponse(fileHref, file.name, file.size, torrentModified(dir))];
 
       res.status(207);
       res.setHeader("Content-Type", "application/xml; charset=utf-8");
@@ -1423,7 +1512,7 @@ export class WebDAVBridge {
 
       // Include the directory itself
       const dirHref = `/${encodeURIComponent(dir.name)}/`;
-      responses.push(buildCollectionResponse(dirHref, dir.name));
+      responses.push(buildCollectionResponse(dirHref, dir.name, torrentModified(dir)));
 
       // If depth > 0, include files
       if (depth !== "0") {
@@ -1431,7 +1520,7 @@ export class WebDAVBridge {
           `/${encodeURIComponent(dir.name)}`,
           dir.name,
           files,
-          lastModified,
+          torrentModified(dir),
         ));
       }
 
@@ -1456,12 +1545,13 @@ export class WebDAVBridge {
       const responses = [buildCollectionResponse(
         `${baseHref}/${encodeWebDavPath(relativePath)}/`,
         relativePath.split("/").pop() || relativePath,
+        torrentModified(dir),
       )];
       responses.push(...buildNestedFileResponses(
         baseHref,
         dir.name,
         files,
-        lastModified,
+        torrentModified(dir),
         relativePath,
       ));
       res.status(207);
@@ -1477,7 +1567,7 @@ export class WebDAVBridge {
 
     const relativeFilePath = webDavRelativeFilePath(dir.name, file.name);
     const fileHref = `/${encodeURIComponent(dir.name)}/${encodeWebDavPath(relativeFilePath)}`;
-    const responses = [buildFileResponse(fileHref, file.name, file.size, lastModified)];
+    const responses = [buildFileResponse(fileHref, file.name, file.size, torrentModified(dir))];
 
     res.status(207);
     res.setHeader("Content-Type", "application/xml; charset=utf-8");
@@ -1491,10 +1581,42 @@ export class WebDAVBridge {
    */
   private filterDirectoriesByView(dirs: VirtualDirectory[], view: MediaView): VirtualDirectory[] {
     if (view === '__all__') return dirs;
-    return dirs.filter((d) => {
-      const fileNames = d.files?.map((f) => f.name);
-      return classifyTorrent(d.originalName || d.name, fileNames) === view;
-    });
+    return dirs.filter((d) => this.categoryOf(d) === view);
+  }
+
+  /**
+   * A torrent's category. Real-Debrid listings carry no file names, so a pack
+   * named just "BoJack Horseman" looks like a movie (and the movies view shows
+   * only its biggest file). Once its files are known, the category from them
+   * is stored for good, so it never flips back after a restart or cache expiry,
+   * and the mount is told to re-read so the pack moves to shows straight away.
+   */
+  private categoryOf(d: VirtualDirectory): MediaCategory {
+    const name = d.originalName || d.name;
+    if (d.files && d.files.length > 0) return classifyTorrent(name, d.files.map((f) => f.name));
+    const byName = classifyTorrent(name);
+    if (byName !== 'movies') return byName;
+    const memo = this.categoryMemo.get(d.id);
+    if (memo) return memo;
+    const stickyKey = `category:${this.provider}:${d.id}`;
+    let category = getCacheEntry(stickyKey) as MediaCategory | null;
+    if (!category) {
+      let files = this.cache.getTorrentInfo(d.id);
+      if (!files) {
+        const stored = getCacheEntry(`files:${this.provider}:${d.id}`);
+        if (stored) try { files = JSON.parse(stored); } catch { /* ignore */ }
+      }
+      if (!files || files.length === 0) return byName;
+      category = classifyTorrent(name, files.map((f) => f.name));
+      setCacheEntry(stickyKey, category, Date.now() + 10 * 365 * 24 * 60 * 60 * 1000);
+      if (category !== byName) {
+        logWarn(this.provider, `"${d.name}" is a ${category} pack by its files, not a movie; moving it to /${category}`);
+        this.listingChangedAt = Date.now();
+        try { this.onListingChanged?.(); } catch { /* best effort */ }
+      }
+    }
+    this.categoryMemo.set(d.id, category);
+    return category;
   }
 
   /**
@@ -1645,7 +1767,7 @@ export class WebDAVBridge {
       return;
     }
 
-    log(this.provider, `GET ${path} → 302 redirect`);
+    logRequest(this.provider, `GET ${path} → 302 redirect`);
     res.redirect(302, downloadUrl);
   }
 
@@ -1700,10 +1822,11 @@ export class WebDAVBridge {
     const names = new Set(dirs.map((d) => d.name));
     const previous = this.lastListing;
     this.lastListing = names;
-    if (!previous || !this.onListingChanged) return;
+    if (!previous) return;
     const changed = previous.size !== names.size || [...names].some((n) => !previous.has(n));
     if (changed) {
-      try { this.onListingChanged(); } catch { /* best effort */ }
+      this.listingChangedAt = Date.now();
+      try { this.onListingChanged?.(); } catch { /* best effort */ }
     }
   }
 
@@ -1869,7 +1992,7 @@ export class WebDAVBridge {
 
     const cacheKey = `${dir.id}:${file.id}`;
     const cached = this.cache.getDownloadUrl(cacheKey);
-    if (cached) {
+    if (cached && await this.cachedUrlStillWorks(cacheKey, cached)) {
       // Fresh cache hit — reset failure counter for this torrent
       this.resetFailures(dir.id);
       return cached;
@@ -1892,7 +2015,7 @@ export class WebDAVBridge {
             if (typeof file.linkIndex !== "number") {
               throw new UnplayableTorrentError(`No link index for file ${file.name} in torrent ${dir.name}`);
             }
-            return resolveRDDownloadUrl(dir.id, file.linkIndex);
+            return resolveRDDownloadUrl(dir.id, file.linkIndex, { name: file.name, size: file.size, link: file.link });
           } else {
             return resolveTBDownloadUrl(dir.id, file.id);
           }
@@ -1904,6 +2027,7 @@ export class WebDAVBridge {
 
       if (url) {
         this.cache.setDownloadUrl(cacheKey, url);
+        this.cache.urlCheckedAt.set(cacheKey, Date.now());
         // Successful resolution — reset failure counter
         this.resetFailures(dir.id);
         return url;
@@ -1913,12 +2037,22 @@ export class WebDAVBridge {
         // Distinguish between per-file issues and whole-torrent issues.
         // Link index out-of-range is a per-file problem (stale link mapping) —
         // don't kill the entire torrent because of one bad file in a 200-file pack.
-        const isLinkIndexError = err.message?.includes('out of range');
+        const isLinkIndexError = err.message?.includes('out of range') || err.message?.startsWith('per-file:');
         if (isLinkIndexError) {
           logWarn(this.provider, `Per-file error (not flagging torrent as dead): ${err.message}`);
           // Return null for THIS file — it'll serve the error video.
           // But the rest of the torrent's files remain playable.
         } else {
+          if (err.message?.includes('one archive')) {
+            // A file list stored before archives were detected still maps the
+            // archive to the first episode; forget it so the folder empties
+            noteArchivedTorrent(dir.id, dir.name);
+            deleteCacheEntry(`files:${this.provider}:${dir.id}`);
+            this.cache.forgetTorrentInfo(dir.id);
+            // rclone and Plex still have the old listing; tell them to re-read
+            this.listingChangedAt = Date.now();
+            try { this.onListingChanged?.(); } catch { /* best effort */ }
+          }
           this.flagTorrentAsDead(dir, err.message || 'Unplayable torrent');
         }
         return null;
@@ -1965,6 +2099,26 @@ export class WebDAVBridge {
     }
 
     return null;
+  }
+
+  /**
+   * Providers can expire or revoke a download link before our cache does.
+   * Handing out a dead link fails every read of that file until the cache
+   * expires (hours), so a link that hasn't been confirmed for a while gets
+   * a one-byte check first. Only a clear rejection drops it: a timeout or
+   * network blip keeps the link, since the CDN may just be slow.
+   */
+  private async cachedUrlStillWorks(cacheKey: string, url: string): Promise<boolean> {
+    const checkedAt = this.cache.urlCheckedAt.get(cacheKey) ?? 0;
+    if (Date.now() - checkedAt < URL_RECHECK_MS) return true;
+    const status = await probeDownloadUrl(url);
+    if (status === "dead") {
+      logWarn(this.provider, `Cached download link no longer works; fetching a new one`);
+      this.cache.forgetDownloadUrl(cacheKey);
+      return false;
+    }
+    this.cache.urlCheckedAt.set(cacheKey, Date.now());
+    return true;
   }
 
   // -------------------------------------------------------------------------

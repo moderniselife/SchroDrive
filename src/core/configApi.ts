@@ -100,6 +100,16 @@ export const CONFIG_SCHEMA = {
   MOUNT_VFS_READ_CHUNK_SIZE_LIMIT: { type: "string", default: "off", category: "mounts", label: "VFS Read Chunk Size Limit" },
   MOUNT_VFS_CACHE_MAX_AGE: { type: "string", default: "720h", category: "mounts", label: "VFS Cache Max Age" },
   MOUNT_CACHE_DIR: { type: "string", default: "", category: "mounts", label: "Cache Folder" },
+  PLEX_URL: { type: "string", default: "", category: "mounts", label: "Plex URL" },
+  PLEX_TOKEN: { type: "password", default: "", category: "mounts", label: "Plex Token" },
+  CACHE_WARM_ENABLED: { type: "boolean", default: "true", category: "mounts", label: "Warm Up What's Next" },
+  CACHE_PREWARM: { type: "select", default: "webdav", options: ["webdav", "all", "off"], category: "mounts", label: "Pre-warm Every Title's Start" },
+  CACHE_SPOT_CHECKS: { type: "number", default: "5", category: "mounts", label: "Spot Checks per Library" },
+  PLEX_REFRESH_ON_MOUNT: { type: "boolean", default: "true", category: "mounts", label: "Rescan Plex After Outages" },
+  WEBDAV_REFRESH_PER_SEC: { type: "number", default: "2", category: "mounts", label: "WebDAV Folder Refresh per Second" },
+  CORS_ORIGINS: { type: "string", default: "", category: "general", label: "Allowed Browser Origins" },
+  UPDATE_GUARD_MAX_HOLD_H: { type: "number", default: "6", category: "updates", label: "Hold Updates While Busy (hours)" },
+  ORG_MAX_FILES: { type: "number", default: "100000", category: "organizer", label: "Organizer File Limit" },
   MOUNT_VFS_CACHE_MAX_SIZE: { type: "string", default: "50G", category: "mounts", label: "VFS Cache Max Size" },
 
   // Dead Scanner

@@ -4,6 +4,12 @@ services:
     image: ghcr.io/moderniselife/schrodrive:latest
     container_name: schrodrive
     restart: unless-stopped
+    # Keep Docker's log of SchroDrive from growing without limit
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     network_mode: host
     dns: 1.1.1.1
     stdin_open: true

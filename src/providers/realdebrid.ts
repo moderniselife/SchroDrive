@@ -13,6 +13,8 @@
  * @module providers/realdebrid
  */
 
+import { listableRDFiles, rememberRDLinks } from "../core/rdLinks";
+import { titleMatchesTorrent } from '../core/titleMatch';
 import { axiosIPv4 } from '../core/httpClient';
 import { sanitiseName } from '../core/utils';
 import { config } from '../core/config';
@@ -408,15 +410,10 @@ export class RealDebridProvider implements DebridProvider {
 
     try {
       const torrents = await this.listTorrents();
-      const normalised = title.toLowerCase();
-
-      return torrents.some((t) => {
-        const torrentName = (t.name || '').toLowerCase();
-        return torrentName.includes(normalised) || normalised.includes(torrentName);
-      });
+      return torrents.some((t) => titleMatchesTorrent(title, t.name));
     } catch (err: any) {
       console.warn(`[${new Date().toISOString()}][rd] check existing failed`, { error: err?.message });
-      return false;
+      throw err;
     }
   }
 
@@ -690,6 +687,7 @@ export class RealDebridProvider implements DebridProvider {
       id: String(t.id),
       name: sanitiseName(t.filename || t.id),
       originalName: t.filename || t.id,
+      modified: Date.parse(t.added) || undefined,
       files: [],
     }));
   }
@@ -771,32 +769,33 @@ export class RealDebridProvider implements DebridProvider {
 
       const files: any[] = Array.isArray(res?.data?.files) ? res.data.files : [];
       const links: string[] = Array.isArray(res?.data?.links) ? res.data.links : [];
+      rememberRDLinks(torrentId, links);
 
       // Build the virtual file list from selected files
       // The links[] array maps 1:1 to selected files (files with selected === 1)
       // IMPORTANT: Only include files that have a corresponding link.
-      const selectedFiles = files.filter((f) => f.selected === 1);
-      let linkIdx = 0;
-
-      const result: VirtualFile[] = [];
-      for (const f of selectedFiles) {
-        if (linkIdx >= links.length) {
-          console.warn(`[${new Date().toISOString()}][rd] Torrent ${torrentId}: ${selectedFiles.length} selected files but only ${links.length} link(s) — skipping ${selectedFiles.length - linkIdx} file(s)`);
-          break;
-        }
-
+      const mapped = await listableRDFiles(torrentId, String(res?.data?.filename || torrentId), files, links, async (link) => {
+        await rateLimiter.throttle(PROVIDER_NAME);
+        const params = new URLSearchParams();
+        params.set('link', link);
+        const r = await axiosIPv4.post(`${base}/unrestrict/check`, params, {
+          headers: { ...rdHeaders(), 'Content-Type': 'application/x-www-form-urlencoded' },
+          timeout: 20000,
+        });
+        rateLimiter.recordSuccess(PROVIDER_NAME);
+        return r.data || {};
+      }, (msg) => console.warn(`[${new Date().toISOString()}][rd] ${msg}`));
+      return mapped.map(({ file: f, linkIndex }) => {
         const pathParts = String(f.path || '').split('/').filter(Boolean);
         const fileName = pathParts[pathParts.length - 1] || `file_${f.id}`;
-
-        result.push({
+        return {
           id: String(f.id),
           name: sanitiseName(fileName),
           size: typeof f.bytes === 'number' ? f.bytes : 0,
-          linkIndex: linkIdx,
-        });
-        linkIdx++;
-      }
-      return result;
+          linkIndex,
+          link: links[linkIndex],
+        };
+      });
     } catch (err: any) {
       this.handleError(err, `fetch files for torrent ${torrentId}`);
       return [];

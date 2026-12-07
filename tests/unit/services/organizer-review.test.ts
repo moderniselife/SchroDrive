@@ -34,7 +34,7 @@ describe("Organizer review queue", () => {
     expect(decided?.decision).toBe("accepted");
     expect(listOrganizerReviews()).toHaveLength(0);
     expect(listOrganizerReviews(true)[0].override?.year).toBe(2024);
-    expect(listOrganizerReviewAudit(first.id).map((item) => item.action)).toEqual(["recorded", "recorded", "accepted"]);
+    expect(listOrganizerReviewAudit(first.id).map((item) => item.action)).toEqual(["recorded", "accepted"]);
     clearOrganizerReviews();
   });
 

@@ -13,6 +13,7 @@ import {
   Download,
   Magnet,
   ClipboardCheck,
+  HeartPulse,
 } from "lucide-react"
 
 import {
@@ -51,6 +52,7 @@ const navigation = [
   {
     title: "System",
     items: [
+      { name: "Health", href: "/health", icon: HeartPulse },
       { name: "Virtual Mounts", href: "/mounts", icon: HardDrive },
       { name: "Services", href: "/services", icon: Server },
       { name: "Logs", href: "/logs", icon: ScrollText },

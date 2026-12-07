@@ -12,6 +12,7 @@
  * @module providers/premiumize
  */
 
+import { titleMatchesTorrent } from '../core/titleMatch';
 import { axiosIPv4 } from '../core/httpClient';
 import { sanitiseName } from '../core/utils';
 import { config } from '../core/config';
@@ -289,7 +290,7 @@ export class PremiumizeProvider implements DebridProvider {
     if (rateLimiter.isRateLimited(PROVIDER_NAME)) {
       const waitTime = rateLimiter.getWaitTimeSeconds(PROVIDER_NAME);
       console.warn(`[${new Date().toISOString()}][premiumize] rate limited, skipping check (wait ${waitTime}s)`);
-      return false;
+      throw new Error(`${PROVIDER_NAME} rate limited`);
     }
 
     await rateLimiter.throttle(PROVIDER_NAME);
@@ -313,12 +314,7 @@ export class PremiumizeProvider implements DebridProvider {
         ms: Date.now() - started,
       });
 
-      // Bi-directional case-insensitive substring match
-      const normalised = title.toLowerCase();
-      const hasExisting = existingTransfers.some((transfer: any) => {
-        const transferName = (transfer.name || '').toLowerCase();
-        return transferName.includes(normalised) || normalised.includes(transferName);
-      });
+      const hasExisting = existingTransfers.some((transfer: any) => titleMatchesTorrent(title, transfer.name));
 
       if (hasExisting) {
         console.log(`[${new Date().toISOString()}][premiumize] found existing transfer`, {
@@ -330,7 +326,7 @@ export class PremiumizeProvider implements DebridProvider {
       return hasExisting;
     } catch (err: any) {
       this.handleError(err, 'check existing');
-      return false;
+      throw err;
     }
   }
 

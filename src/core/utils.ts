@@ -113,3 +113,20 @@ export function base32ToHex(b32: string): string | null {
   if (bytes.length !== 20) return null;
   return Buffer.from(bytes).toString('hex').toUpperCase();
 }
+
+/**
+ * Wraps a periodic task so a run that outlasts its interval is not started
+ * again on top of itself; the overlapping tick is skipped instead.
+ */
+export function nonOverlapping<T extends unknown[]>(fn: (...args: T) => Promise<unknown>): (...args: T) => Promise<void> {
+  let running = false;
+  return async (...args: T) => {
+    if (running) return;
+    running = true;
+    try {
+      await fn(...args);
+    } finally {
+      running = false;
+    }
+  };
+}

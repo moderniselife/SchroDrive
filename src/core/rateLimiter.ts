@@ -75,17 +75,28 @@ class RateLimiter {
   /**
    * Minimum delay between requests per provider (in milliseconds).
    * - Real-Debrid: 250 req/min ≈ 240ms minimum; using 500ms for safety margin
-   * - TorBox: "60 per hour" observed — starts at 5s but dynamically adjusted
+   * - TorBox: general API allows several per second; "60 per hour" applies to adding torrents only
    * - AllDebrid: 12 req/s = 83ms minimum; using 100ms for safety margin
    * - Premiumize: Undocumented threshold; using 1s conservative default
    */
   private minRequestDelayMs: Map<string, number> = new Map([
-    ["torbox", 5000],      // 5 seconds between TorBox requests (strict limits, dynamically adjusted)
+    ["torbox", 300],       // 300ms between TorBox requests (per-hour limits are for adding torrents and only trigger a backoff)
     ["realdebrid", 500],   // 500ms between RD requests (250/min limit)
     ["alldebrid", 100],    // 100ms between AD requests (12/s, 600/min limit)
     ["premiumize", 1000],  // 1s between PM requests (undocumented limits, conservative)
   ]);
   
+  /** The spacing each provider starts from and relaxes back to. */
+  private readonly baseDelayMs: Map<string, number> = new Map(this.minRequestDelayMs);
+  /** A learned spacing never exceeds this, so one strict endpoint can't stall everything. */
+  static readonly MAX_LEARNED_DELAY_MS = 2500;
+  /** After this long without being rate limited, a learned spacing relaxes towards the base. */
+  static readonly RELAX_AFTER_MS = 10 * 60 * 1000;
+  /** Next free request slot per provider, so concurrent callers queue instead of bursting. */
+  private nextSlotAt: Map<string, number> = new Map();
+  /** Last time a provider rate limited us or a slower spacing was learned. */
+  private lastPushback: Map<string, number> = new Map();
+
   /**
    * Cache for last successful API responses.
    * TTL must be >= max backoff to ensure cached data survives rate limit periods.
@@ -154,7 +165,9 @@ class RateLimiter {
 
         // Restore custom throttle delays
         if (record.throttleMs !== null && record.throttleMs !== undefined) {
-          this.minRequestDelayMs.set(provider, record.throttleMs);
+          // Older versions saved spacings up to minutes long; cap them on load
+          const base = this.baseDelayMs.get(provider) ?? 0;
+          this.minRequestDelayMs.set(provider, Math.max(base, Math.min(record.throttleMs, RateLimiter.MAX_LEARNED_DELAY_MS)));
         }
       }
       if (saved.size > 0) {
@@ -194,8 +207,16 @@ class RateLimiter {
    * @param delayMs - The minimum delay between requests in milliseconds.
    */
   setThrottleDelay(provider: string, delayMs: number): void {
-    this.minRequestDelayMs.set(provider, delayMs);
+    const base = this.baseDelayMs.get(provider) ?? 0;
+    this.minRequestDelayMs.set(provider, Math.max(base, Math.min(delayMs, RateLimiter.MAX_LEARNED_DELAY_MS)));
+    this.lastPushback.set(provider, Date.now());
     this.persistState(provider);
+  }
+
+  /** Current spacing between requests for a provider, in milliseconds. */
+  getThrottleDelay(provider: string): number {
+    this.getState(provider);
+    return this.minRequestDelayMs.get(provider) || 1000;
   }
 
   // ---------------------------------------------------------------------------
@@ -301,14 +322,16 @@ class RateLimiter {
   async throttle(provider: string): Promise<void> {
     const state = this.getState(provider);
     const minDelay = this.minRequestDelayMs.get(provider) || 1000;
-    const elapsed = Date.now() - state.lastRequestTime;
-    
-    if (elapsed < minDelay) {
-      const waitTime = minDelay - elapsed;
-      console.log(`[${new Date().toISOString()}][rate-limiter] ${provider} throttling for ${waitTime}ms`);
+    // Reserve the next slot before waiting: callers arriving together then
+    // go one after another instead of all waking at once and bursting
+    const now = Date.now();
+    const slot = Math.max(now, state.lastRequestTime + minDelay, this.nextSlotAt.get(provider) ?? 0);
+    this.nextSlotAt.set(provider, slot + minDelay);
+    const waitTime = slot - now;
+    if (waitTime > 0) {
+      if (waitTime >= 2000) console.log(`[${new Date().toISOString()}][rate-limiter] ${provider} throttling for ${waitTime}ms`);
       await new Promise(resolve => setTimeout(resolve, waitTime));
     }
-    
     state.lastRequestTime = Date.now();
   }
 
@@ -394,6 +417,7 @@ class RateLimiter {
         );
     
     state.limitedUntil = Date.now() + backoff;
+    this.lastPushback.set(provider, Date.now());
     
     const waitSeconds = Math.ceil(backoff / 1000);
     const source = backoffOverrideMs ? 'provider-specified' : 'exponential';
@@ -429,6 +453,15 @@ class RateLimiter {
     if (state.isLimited && Date.now() >= state.limitedUntil) {
       state.isLimited = false;
       console.log(`[${new Date().toISOString()}][rate-limiter] ${provider} backoff expired + success — fully cleared`);
+    }
+
+    // A spacing learned from pushback relaxes back towards the base once the
+    // provider has been happy for a while, so the limiter scales both ways
+    const delay = this.minRequestDelayMs.get(provider);
+    const base = this.baseDelayMs.get(provider);
+    if (delay !== undefined && base !== undefined && delay > base &&
+        Date.now() - (this.lastPushback.get(provider) ?? 0) > RateLimiter.RELAX_AFTER_MS) {
+      this.minRequestDelayMs.set(provider, Math.max(base, Math.floor(delay * 0.8)));
     }
 
     this.persistState(provider);

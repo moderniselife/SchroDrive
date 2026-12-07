@@ -27,8 +27,11 @@ import { config, providersSet } from "../core/config";
 import { WebDAVBridge } from "./webdavBridge";
 import type { BridgeStatus } from "./webdavBridge";
 import { waitForBridgeReady } from "./cloudLinks/bridge";
-import { sleep } from "../core/utils";
-import { requestPlexHeal } from "./plexHeal";
+import { sleep, nonOverlapping } from "../core/utils";
+import { requestPlexHeal, checkPlexLibrarySettings } from "./plexHeal";
+import { cancelPlexScans } from "../integrations/plex";
+import { rescanLocalFolder } from "./plexRepair";
+import { startWebdavRefresher, type RefreshTarget } from "./webdavRefresher";
 
 // ===========================================================================
 // Module-level State
@@ -64,9 +67,12 @@ function rcloneRcCredentials(providerName: string): RcloneRcCredentials {
 }
 
 function rcloneRcArgs(providerName: string): string[] {
-  const port = providerRcloneRcPort(providerName);
+  return rcloneRcArgsFor(providerName, providerRcloneRcPort(providerName));
+}
+
+function rcloneRcArgsFor(name: string, port: number): string[] {
   if (port <= 0) return [];
-  const credentials = rcloneRcCredentials(providerName);
+  const credentials = rcloneRcCredentials(name);
   return [
     "--rc",
     `--rc-addr=127.0.0.1:${port}`,
@@ -99,6 +105,20 @@ function spawnProviderMount(args: string[]) {
     foregroundMounts.set(args[2], child); // args: mount <remote> <path> ...
   }
   return child;
+}
+
+/** Asks a mount's rclone (by RC name and port) to re-read one folder. */
+async function rcloneVfsRefresh(name: string, port: number, fsName: string, dir: string): Promise<boolean> {
+  const { username, password } = rcloneRcCredentials(name);
+  const body: Record<string, string> = { fs: fsName, recursive: "false" };
+  if (dir) body.dir = dir;
+  const res = await fetch(`http://127.0.0.1:${port}/vfs/refresh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}` },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(120000),
+  });
+  return res.ok;
 }
 
 /** Returns the authenticated local RC endpoint for provider-scoped refreshes. */
@@ -368,7 +388,8 @@ export async function getConfiguredMountReadiness(): Promise<MountReadiness[]> {
   }
   if (config.webdavMountsEnabled) roots.push(...getWebdavOrganiserRoots());
   if (roots.length === 0) return [];
-  return Promise.all(roots.map((root) => evaluateMountReadiness([root])));
+  // Ready results carry no path; keep the root so callers can name the mount
+  return Promise.all(roots.map(async (root) => ({ path: root, ...(await evaluateMountReadiness([root])) })));
 }
 
 /**
@@ -381,10 +402,13 @@ export function getExternalWebdavStatus(): { name: string; url: string; mountPat
   return entries.map((e) => {
     const mountName = e.name.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
     const mountPath = path.join(config.mountBase, 'webdav', mountName);
+    // From the mount table, not a listing: reading the folder would block
+    // the event loop (and every bridge) while a slow server answers
     let healthy = false;
     try {
-      fs.readdirSync(mountPath);
-      healthy = true;
+      healthy = process.platform === "linux"
+        ? isMountpoint(mountPath, fs.readFileSync("/proc/self/mountinfo", "utf8"))
+        : isMountpointByDevice(mountPath);
     } catch {}
     return {
       name: e.name,
@@ -994,7 +1018,21 @@ export function debridMountFlags(remote: string): string[] {
   return args;
 }
 
+/** Set once every mount has been started (used by /health at startup). */
+let mountsInitiated = false;
+
+/**
+ * Whether the container should report healthy yet. While mounting, a
+ * dependent container (Plex) that starts and scans would find empty folders
+ * and mark everything unavailable, so health waits for the mounts, but never
+ * longer than maxWaitMs, so a broken mount can't keep Plex down.
+ */
+export function startupHealthy(uptimeMs: number, maxWaitMs = 150_000): boolean {
+  return !config.runMount || mountsInitiated || uptimeMs >= maxWaitMs;
+}
+
 export async function mountVirtualDrive(): Promise<void> {
+  const refreshTargets: RefreshTarget[] = [];
   // -----------------------------------------------------------------------
   // Phase 0: Force cleanup of all FUSE mounts to clear stale resources and unblock old daemons
   // -----------------------------------------------------------------------
@@ -1165,9 +1203,14 @@ export async function mountVirtualDrive(): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | null = null;
     bridge.onListingChanged = () => {
       if (timer) return;
-      timer = setTimeout(() => {
+      timer = setTimeout(async () => {
         timer = null;
-        void refreshRcloneVfs(providerName);
+        await refreshRcloneVfs(providerName).catch(() => false);
+        // Torrents were added or removed: have Plex look at this provider's
+        // folders now rather than at its next periodic scan
+        for (const view of ["movies", "shows", "anime"]) {
+          void rescanLocalFolder(path.join(config.mountBase, providerName, view), `${providerName} torrents changed`);
+        }
       }, 5000);
     };
   }
@@ -1466,7 +1509,10 @@ export async function mountVirtualDrive(): Promise<void> {
       const webdavBase = path.join(base, 'webdav');
       ensureDir(webdavBase);
 
+      let webdavIndex = 0;
       for (const entry of webdavEntries) {
+        const rcName = `webdav-${entry.name.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase()}`;
+        const rcPort = config.mountRcloneRcPort > 0 ? config.mountRcloneRcPort + 40 + webdavIndex++ : 0;
         const mountName = entry.name.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
         const mountPath = path.join(webdavBase, mountName);
         ensureDir(mountPath, { cleanupOnStale: true });
@@ -1527,9 +1573,12 @@ export async function mountVirtualDrive(): Promise<void> {
           merged['cache-dir'] = rcloneCacheDir(`webdav-${mountName}`);
         }
 
+        // With remote control on, the background refresher can re-read folders.
+        // rclone can't combine --rc with --daemon, so it then runs detached
+        const rcArgs = rcPort > 0 ? rcloneRcArgsFor(rcName, rcPort) : [];
         const wdArgs: string[] = [
           'mount', `webdav-${mountName}:`, mountPath,
-          '--daemon',
+          ...(rcArgs.length ? rcArgs : ['--daemon']),
           '--allow-non-empty',
           `--config=${wdConfigPath}`,
           `--log-file=${path.join(tmpDir, `rclone-webdav-${mountName}.log`)}`,
@@ -1563,8 +1612,19 @@ export async function mountVirtualDrive(): Promise<void> {
           continue;
         }
 
-        console.log(`[${new Date().toISOString()}][mount] rclone mount webdav-${mountName}: ${mountPath} ${wdArgs.slice(3).join(' ')}`);
-        spawn(config.rclonePath, wdArgs, { stdio: 'inherit' });
+        console.log(`[${new Date().toISOString()}][mount] rclone mount webdav-${mountName}: ${mountPath} ${displayRcloneArgs(wdArgs.slice(3))}`);
+        if (rcArgs.length) {
+          spawnProviderMount(wdArgs);
+          refreshTargets.push({
+            name: entry.name,
+            mountPath,
+            refreshDir: (rel) => rcloneVfsRefresh(rcName, rcPort, `webdav-${mountName}:`, rel),
+            // Something was added, upgraded or removed at the source: let Plex see it now
+            onChanged: (rel) => void rescanLocalFolder(path.join(mountPath, rel), `WebDAV "${entry.name}" folder changed`),
+          });
+        } else {
+          spawn(config.rclonePath, wdArgs, { stdio: 'inherit' });
+        }
 
         await sleep(3000);
         if (isMountpointByDevice(mountPath)) {
@@ -1577,6 +1637,8 @@ export async function mountVirtualDrive(): Promise<void> {
   }
 
   console.log(`[${new Date().toISOString()}][mount] All mounts initiated at ${base}`);
+  mountsInitiated = true;
+  startWebdavRefresher(refreshTargets);
 
   // Start the mount health monitor to detect and recover from IO errors
   startMountHealthMonitor(mounts, cfg, base);
@@ -1684,13 +1746,15 @@ function startMountHealthMonitor(
   }
 
   console.log(`[${new Date().toISOString()}][mount-health] started monitoring ${mounts.length} mount(s)`);
+  void checkPlexLibrarySettings();
 
   // Plex may have scanned while mounts were missing (startup, outage), so ask
   // it to rescan once everything is reachable again. Only then: a scan while a
   // mount is down is what marks files unavailable in the first place.
   let plexHealReason: string | null = "startup";
 
-  setInterval(async () => {
+  // A remount takes ~20s and readdir checks can hang, so never run two at once
+  setInterval(nonOverlapping(async () => {
     let allHealthy = true;
     for (const m of mounts) {
       const remoteName = m.remote.replace(":", "");
@@ -1781,7 +1845,7 @@ function startMountHealthMonitor(
       plexHealReason = null;
       void requestPlexHeal(reason).catch(() => {});
     }
-  }, HEALTH_CHECK_INTERVAL_MS);
+  }), HEALTH_CHECK_INTERVAL_MS);
 }
 
 /**
@@ -1791,6 +1855,9 @@ function startMountHealthMonitor(
 async function attemptRemount(mount: MountTarget, rcloneConfigPath: string): Promise<void> {
   const ts = () => new Date().toISOString();
 
+  // The mount disappears for a few seconds; a Plex scan then would mark its
+  // files unavailable (the recovery rescan runs once it's healthy again)
+  await cancelPlexScans().catch(() => 0);
   console.log(`[${ts()}][mount-health] unmounting ${mount.remote} at ${mount.path}...`);
 
   // Unmount the stale FUSE mount

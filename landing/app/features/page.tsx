@@ -67,6 +67,15 @@ const providers: DebridProvider[] = [
   { name: 'PikPak', status: 'in-testing', features: { torrents: true, web: false, usenet: false, webdav: true, bridge: true } },
 ];
 
+const playbackFeatures: { icon: LucideIcon; title: string; description: string }[] = [
+  { icon: Zap, title: 'Warm-up for everyone', description: 'Every Plex user\'s On Deck, the next episode and the newest titles are read ahead, so they start from the local cache in under a second.' },
+  { icon: HardDrive, title: 'Persistent file cache', description: 'Whatever has been read once is kept on disk across restarts. Put it on your biggest drive with MOUNT_CACHE_DIR.' },
+  { icon: ShieldCheck, title: 'Self-checking library', description: 'Random titles are test-read in the background; a file that can\'t be read has its folder rescanned so Plex shows the truth.' },
+  { icon: RefreshCw, title: 'Changes reach Plex at once', description: 'Upgraded, added or removed files on WebDAV and debrid are spotted and Plex rescans just those folders.' },
+  { icon: RotateCcw, title: 'Survives restarts', description: 'Plex scans are paused while mounts restart, rescanned afterwards, and Watchtower waits while anyone is watching.' },
+  { icon: Activity, title: 'schrodrive doctor', description: 'One command checks mounts, cache, Plex settings, every debrid account\'s premium and keys, and says what to fix.' },
+];
+
 const strategies = [
   { name: 'all', description: 'Use all configured providers simultaneously for maximum redundancy.' },
   { name: 'failover', description: 'Try the primary provider first, fall back to others on failure.' },
@@ -297,6 +306,28 @@ export default function FeaturesPage() {
                   </AnimatedChild>
                 ))}
               </div>
+            </AnimatedSection>
+          </div>
+        </section>
+
+        {/* ═══════ Playback you can trust ═══════ */}
+        <section className="py-20 px-6">
+          <div className="max-w-6xl mx-auto">
+            <SectionHeader
+              icon={MonitorPlay}
+              title="Playback You Can Trust"
+              description="Pick any title and press Play: it starts fast, and if it truly can't play, Plex says so instead of erroring."
+            />
+            <AnimatedSection className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {playbackFeatures.map((f) => (
+                <AnimatedChild key={f.title}>
+                  <GlassCard className="p-6 h-full">
+                    <f.icon className="w-6 h-6 text-purple-400 mb-3" />
+                    <h3 className="text-lg font-semibold mb-2">{f.title}</h3>
+                    <p className="text-sm text-white/50">{f.description}</p>
+                  </GlassCard>
+                </AnimatedChild>
+              ))}
             </AnimatedSection>
           </div>
         </section>

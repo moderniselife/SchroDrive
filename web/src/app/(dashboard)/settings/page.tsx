@@ -608,6 +608,21 @@ export default function SettingsPage() {
               </ConfigSection>
 
               <Separator />
+              <ConfigSection title="Playback" description="Keep titles starting fast and Plex accurate">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <ConfigField label="Plex URL" envVar="PLEX_URL" description="e.g. http://192.168.1.10:32400" value={getValue("PLEX_URL")} source={getSource("PLEX_URL")} onChange={(v) => updateValue("PLEX_URL", v)} />
+                  <ConfigField label="Plex Token" envVar="PLEX_TOKEN" type="password" value={getValue("PLEX_TOKEN")} source={getSource("PLEX_TOKEN")} onChange={(v) => updateValue("PLEX_TOKEN", v)} />
+                  <ConfigField label="Cache Folder" envVar="MOUNT_CACHE_DIR" description="Put the file cache on your biggest disk" value={getValue("MOUNT_CACHE_DIR")} source={getSource("MOUNT_CACHE_DIR")} onChange={(v) => updateValue("MOUNT_CACHE_DIR", v)} />
+                  <ConfigField label="Cache Size per Mount" envVar="MOUNT_VFS_CACHE_MAX_SIZE" description="e.g. 50G, 500G" value={getValue("MOUNT_VFS_CACHE_MAX_SIZE")} source={getSource("MOUNT_VFS_CACHE_MAX_SIZE")} onChange={(v) => updateValue("MOUNT_VFS_CACHE_MAX_SIZE", v)} />
+                  <ConfigField label="Pre-warm Every Title's Start" envVar="CACHE_PREWARM" type="select" options={["webdav", "all", "off"]} description="Cache the start of every movie and each show's first episode in the background" value={getValue("CACHE_PREWARM")} source={getSource("CACHE_PREWARM")} onChange={(v) => updateValue("CACHE_PREWARM", v)} />
+                  <ConfigField label="Spot Checks per Library" envVar="CACHE_SPOT_CHECKS" type="number" description="Random titles test-read each warm-up pass (0 = off)" value={getValue("CACHE_SPOT_CHECKS")} source={getSource("CACHE_SPOT_CHECKS")} onChange={(v) => updateValue("CACHE_SPOT_CHECKS", v)} />
+                  <ConfigField label="WebDAV Refresh per Second" envVar="WEBDAV_REFRESH_PER_SEC" type="number" description="Folders re-read in the background (0 = off)" value={getValue("WEBDAV_REFRESH_PER_SEC")} source={getSource("WEBDAV_REFRESH_PER_SEC")} onChange={(v) => updateValue("WEBDAV_REFRESH_PER_SEC", v)} />
+                </div>
+                <SwitchField label="Warm up what's next" envVar="CACHE_WARM_ENABLED" description="Pre-read every Plex user's On Deck and the newest titles so they start instantly" value={getBoolValue("CACHE_WARM_ENABLED")} source={getSource("CACHE_WARM_ENABLED")} onChange={(v) => updateBoolValue("CACHE_WARM_ENABLED", v)} />
+                <SwitchField label="Rescan Plex after outages" envVar="PLEX_REFRESH_ON_MOUNT" description="Bring back titles Plex marked unavailable while a mount was down" value={getBoolValue("PLEX_REFRESH_ON_MOUNT")} source={getSource("PLEX_REFRESH_ON_MOUNT")} onChange={(v) => updateBoolValue("PLEX_REFRESH_ON_MOUNT", v)} />
+              </ConfigSection>
+
+              <Separator />
               <ConfigSection title="Permissions" description="Mount file/directory permissions">
                 <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
                   <ConfigField label="UID" envVar="MOUNT_UID" type="number" value={getValue("MOUNT_UID")} source={getSource("MOUNT_UID")} onChange={(v) => updateValue("MOUNT_UID", v)} />

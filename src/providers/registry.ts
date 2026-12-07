@@ -303,17 +303,29 @@ class ProviderRegistry {
    * @param title - The title to search for among existing torrents.
    * @returns An object indicating whether a match was found and which provider.
    */
-  async checkExistingAcrossAll(title: string): Promise<{ exists: boolean; provider?: string }> {
+  /**
+   * Whether any provider already holds a torrent matching the title.
+   * `unknown` is true when a provider couldn't be checked (rate limited, API
+   * error) and nothing was found elsewhere: callers must not treat that as
+   * missing, or every outage adds the same title again.
+   */
+  async checkExistingAcrossAll(title: string): Promise<{ exists: boolean; provider?: string; unknown?: boolean }> {
+    let unknown = false;
     for (const p of this.enabled()) {
       try {
+        if (p.isRateLimited()) {
+          unknown = true;
+          continue;
+        }
         if (await p.checkExisting(title)) {
           return { exists: true, provider: p.id };
         }
       } catch (e: any) {
+        unknown = true;
         console.warn(`[${new Date().toISOString()}][providers] ${p.id} duplicate check failed`, { err: e?.message });
       }
     }
-    return { exists: false };
+    return unknown ? { exists: false, unknown: true } : { exists: false };
   }
 
   /**

@@ -212,7 +212,10 @@ function categoriesForType(type: "movie" | "show"): string[] {
 async function refreshSourceLibrary(source: UnifiedWatchlistItem["source"]): Promise<void> {
   switch (source) {
     case "plex":
-      await refreshPlexLibrary();
+      // With SchroDrive's own mounts, new files trigger a scan of just their
+      // folder when they appear. A full scan now would find nothing new (the
+      // download has only just been added) and costs hours on big libraries.
+      if (!config.runMount) await refreshPlexLibrary();
       break;
     case "jellyfin":
       await refreshJellyfinLibrary();
@@ -283,7 +286,11 @@ async function processWatchlistItem(item: UnifiedWatchlistItem): Promise<boolean
   }
 
   // Check for duplicates
-  const { exists: hasExisting } = await registry.checkExistingAcrossAll(chosenTitle);
+  const { exists: hasExisting, unknown } = await registry.checkExistingAcrossAll(chosenTitle);
+  if (unknown) {
+    // A provider couldn't be checked; throwing leaves the item for the next poll
+    throw new Error("duplicate check incomplete (provider rate limited or unreachable)");
+  }
   if (hasExisting) {
     console.log(`[${new Date().toISOString()}][watchlist] Skipping duplicate: "${chosenTitle}"`);
     return true; // Mark as processed since it already exists

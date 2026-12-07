@@ -1,3 +1,6 @@
+import { scheduleStartupDoctor } from "./services/doctor";
+import { scheduleDatabaseBackups } from "./core/db";
+import { cancelPlexScans } from "./integrations/plex";
 import { Command } from "commander";
 import { startServer } from "./server";
 import { searchIndexer, pickBestResult, getMagnet, getProviderName } from "./indexers/index";
@@ -5,6 +8,7 @@ import { registry } from "./providers";
 import { mountVirtualDrive, unmountAll } from "./services/mount";
 import { scanDeadOnce, startDeadScanner } from "./services/deadScanner";
 import { startCacheWarmer } from "./services/cacheWarmer";
+import { startStartWarmer } from "./services/startWarmer";
 import { organizeOnce, startOrganizerWatch } from "./services/organizer";
 import { startWatchlistPoller } from "./services/mediaServerWatchlist";
 import { startStremioAddonServer } from "./services/stremioAddon";
@@ -33,9 +37,25 @@ program
       console.error(`[${new Date().toISOString()}][serve] Database initialisation failed (non-fatal): ${err?.message}`);
     }
 
+    // One stray error in a background job must not take every mount down
+    // with it: Plex would then mark every file unavailable. Log and carry on.
+    process.on("unhandledRejection", (reason: any) => {
+      console.error(`[${new Date().toISOString()}][serve] Unhandled error in a background task (kept running):`, reason?.stack || reason);
+    });
+    process.on("uncaughtException", (err: any) => {
+      console.error(`[${new Date().toISOString()}][serve] Uncaught error (kept running):`, err?.stack || err);
+    });
+
     // Register graceful shutdown handlers
     let providerReconciliationWorker: ProviderReconciliationWorker | undefined;
-    const shutdown = () => {
+    let shuttingDown = false;
+    const shutdown = async () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      // Stop Plex scanning first: a scan that sees the mounts gone marks
+      // every file under them unavailable
+      const stopped = await cancelPlexScans().catch(() => 0);
+      if (stopped) console.log(`[${new Date().toISOString()}][serve] Asked Plex to pause library scans while mounts restart`);
       console.log(`[${new Date().toISOString()}][serve] Shutting down — unmounting FUSE drives...`);
       try {
         unmountAll();
@@ -86,10 +106,16 @@ program
       // mount. Wait until mountVirtualDrive has established the visible paths
       // before starting the worker below; otherwise Arr can reject the first
       // scan as a missing file during FUSE startup.
+      // Mounts are missing until they're up again; a scan running now would
+      // mark their files unavailable. The recovery rescan follows once healthy
+      await cancelPlexScans().catch(() => 0);
       await mountVirtualDrive().catch((err: any) => {
         console.error(`[${new Date().toISOString()}][serve] Virtual drive mount failed (non-fatal): ${err?.message}`);
       });
       startCacheWarmer();
+      startStartWarmer();
+      scheduleStartupDoctor();
+      scheduleDatabaseBackups();
     }
     
     if (config.runDeadScannerWatch) {
@@ -141,6 +167,24 @@ program
         });
       });
     }
+  });
+
+program
+  .command("doctor")
+  .description("Check the whole setup and explain anything that's wrong")
+  .action(async () => {
+    // The running server knows its mounts and bridges; ask it first
+    try {
+      const res = await fetch(`http://127.0.0.1:${config.port}/api/doctor?format=text`, { signal: AbortSignal.timeout(60000) });
+      if (res.ok) {
+        process.stdout.write(await res.text());
+        process.exit(0);
+      }
+    } catch { /* not running: check what can be checked from here */ }
+    const { runDoctor, formatDoctor } = await import("./services/doctor");
+    console.log("(SchroDrive isn't running here, so mounts and bridges aren't checked)\n");
+    console.log(formatDoctor(await runDoctor()));
+    process.exit(0);
   });
 
 program

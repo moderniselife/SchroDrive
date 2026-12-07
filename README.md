@@ -613,6 +613,19 @@ graph TD
 
 ---
 
+
+## Checking your setup
+
+```bash
+docker exec schrodrive bun dist/index.js doctor
+```
+
+`doctor` checks every mount and bridge, the cache disk, rclone, your WebDAV
+options, Plex (reachable, token, library folders, risky settings), each debrid
+account (key valid, premium, days left) and the TMDB key, and says what to do
+about anything wrong. The same report is at `GET /api/doctor` (`?format=text`
+for plain text), and SchroDrive logs any problems a few minutes after start.
+
 ## ⚙️ Configuration
 
 All configuration is done via environment variables. Below is the complete reference.
@@ -839,6 +852,15 @@ All configuration is done via environment variables. Below is the complete refer
 | `PLEX_TOKEN` | — | Plex authentication token |
 | `PLEX_MOUNT_DIR` | — | Path where Plex sees the mounted content |
 
+**Recommended Plex settings** (Settings → Library): turn off **Update my library automatically**. Network mounts never report changes, so Plex only reacts when a mount disappears (SchroDrive restarting, a reboot) and marks every file it can't see as unavailable. Keep **Scan my library periodically** on; SchroDrive also asks Plex to rescan after adding titles and after a mount outage. Leave **Empty trash automatically after every scan** off, so a brief outage can never remove titles.
+
+**Watchtower:** to stop updates restarting SchroDrive while someone is watching or Plex is scanning, run Watchtower with `--enable-lifecycle-hooks` and add this label to the `schrodrive` service:
+
+```yaml
+labels:
+  - com.centurylinklabs.watchtower.lifecycle.pre-update=/app/scripts/watchtower-pre-update.sh
+```
+
 #### Jellyfin
 
 | Variable | Default | Description |
@@ -874,14 +896,21 @@ All configuration is done via environment variables. Below is the complete refer
 | `MOUNT_VFS_READ_CHUNK_SIZE` | `32M` | VFS read chunk size |
 | `MOUNT_VFS_READ_CHUNK_SIZE_LIMIT` | `off` | VFS read chunk size limit |
 | `MOUNT_VFS_CACHE_MAX_AGE` | `720h` | VFS cache max age |
+| `CACHE_PREWARM` | `webdav` | Caches the start of every movie and each show's first episode in the background, newest first, so a title nobody has played yet still starts in under a second instead of 15–20 s on a slow WebDAV source. `all` includes debrid sources (uses their API), `off` turns it off. Needs `MOUNT_VFS_CACHE_MODE=full`. Uses at most half of each mount's `vfs-cache-max-size` (about 40 MB per title, so 50G covers ~640 titles and 2T ~26,000) and pauses when the cache disk drops below 15% free |
+| `PREWARM_CONCURRENCY` | `2` | Files pre-warmed at once; pre-warm pauses while anyone is watching |
+| `CACHE_SPOT_CHECKS` | `5` | Random titles per library the warm-up test-reads each pass; a file that can't be read gets its folder rescanned by Plex so it shows as unavailable (or its replacement appears) instead of failing on Play. `0` turns it off |
 | `CACHE_WARM_ENABLED` | `true` | Pre-read the start and end of what Plex shows in On Deck and Recently Added, so those titles start instantly (needs `PLEX_URL`, `PLEX_TOKEN` and a VFS cache) |
 | `PLEX_REFRESH_ON_MOUNT` | `true` | Ask Plex to rescan once all mounts are healthy after startup or an outage, so files it marked unavailable come back |
+| `CORS_ORIGINS` | — | Websites allowed to call the API from a browser (comma-separated, or `*`). Unset: none; the web GUI doesn't need it |
+| `WEBDAV_BRIDGE_VERBOSE` | `false` | Log every request the debrid bridges serve (a Plex scan makes hundreds a minute) |
+| `WEBDAV_REFRESH_PER_SEC` | `2` | External WebDAV mounts: folders re-read per second in the background so added, upgraded or removed files show up without a short (slow) directory cache. `0` turns it off |
+| `UPDATE_GUARD_MAX_HOLD_H` | `6` | Longest `/api/update-safe` (Watchtower hook) postpones an update while someone is watching or Plex is scanning |
 | `MOUNT_CACHE_DIR` | `DATA_DIR/rclone-cache` | Folder for cached file data, one subfolder per mount. A bigger disk keeps more titles starting instantly |
 | `MOUNT_VFS_CACHE_MAX_SIZE` | `50G` | VFS cache max size |
 | `WEBDAV_BRIDGE_ENABLED` | `true` | Enable API-to-WebDAV bridge |
 | `WEBDAV_BRIDGE_PORT_RD` | `9115` | RealDebrid bridge port |
 | `WEBDAV_BRIDGE_PORT_TB` | `9116` | TorBox bridge port |
-| `WEBDAV_BRIDGE_PORT_AD` | `9117` | AllDebrid bridge port |
+| `WEBDAV_BRIDGE_PORT_AD` | `9128` | AllDebrid bridge port |
 | `WEBDAV_BRIDGE_PORT_PM` | `9118` | Premiumize bridge port |
 | `WEBDAV_BRIDGE_PORT_DL` | `9119` | Debrid-Link bridge port |
 | `WEBDAV_BRIDGE_PORT_DB` | `9122` | Deepbrid bridge port |
@@ -960,6 +989,7 @@ deletion transition.
 | `ORGANIZER_MODE` | `symlink` | `symlink`, `copy`, or `move` |
 | `ORGANIZER_FILENAME_MODE` | `canonical` | `canonical` keeps the existing name; `original` preserves the source release basename |
 | `ORG_SCAN_INTERVAL_S` | `300` | Organiser scan interval (seconds) |
+| `ORG_MAX_FILES` | `100000` | Most files the organizer handles per pass; it warns when it reaches this |
 
 ### 🔍 Dead Scanner
 
@@ -1293,6 +1323,8 @@ Mount third-party WebDAV servers as read-only FUSE filesystems alongside your de
 > Set `skipOrganiser: true` (the default) for WebDAV shares that are already sorted into proper media folders. Only set it to `false` for unsorted dumps that need the organiser to classify content.
 
 > [!WARNING]
+> **Mount `webdav.json` from a folder outside the `/data` volume** (e.g. `./webdav.json:/config-files/webdav.json:ro` with `WEBDAV_MOUNTS_FILE=/config-files/webdav.json`, or the `/config` folder as in the example compose). Because the mount folder is shared with the host (`rshared`), a single file bound into the `/data` volume is copied back onto the host and doubles on every container start; after a dozen restarts the container won't start ("no space left on device" while mounting) and the whole host slows down. `schrodrive doctor` checks for this.
+
 > **Never commit `webdav.json` to git** — it contains credentials. The file is already in `.gitignore`.
 
 ## 🐳 Docker Compose

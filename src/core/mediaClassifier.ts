@@ -148,6 +148,24 @@ function hasEpisodePattern(name: string): boolean {
   return EPISODE_PATTERNS.some((re) => re.test(name));
 }
 
+const VIDEO_EXT = /\.(mkv|mp4|avi|m4v|ts|mov|wmv|webm)$/i;
+const FILE_EPISODE = /S\d{1,3}[ ._-]?E\d{1,3}|\b\d{1,2}x\d{2,3}\b/i;
+
+/**
+ * A pack whose name says nothing ("Family Guy", "Friends 1080p") is still a
+ * show when several of its videos are numbered episodes. Otherwise it lands
+ * in movies, where only its biggest file is listed.
+ */
+function filesLookLikeEpisodes(fileNames?: string[]): boolean {
+  if (!fileNames || fileNames.length < 2) return false;
+  let episodes = 0;
+  for (const fn of fileNames) {
+    const base = fn.split('/').pop() || fn;
+    if (VIDEO_EXT.test(base) && FILE_EPISODE.test(base) && ++episodes >= 2) return true;
+  }
+  return false;
+}
+
 // ===========================================================================
 // CRC Hash Detection (Anime)
 // ===========================================================================
@@ -217,7 +235,7 @@ function matchesFilter(
       return filter.pattern ? filter.pattern.test(torrentName) : false;
 
     case 'has_episodes':
-      return hasEpisodePattern(torrentName);
+      return hasEpisodePattern(torrentName) || filesLookLikeEpisodes(fileNames);
 
     case 'any_file_inside_regex':
       if (!filter.pattern) return false;

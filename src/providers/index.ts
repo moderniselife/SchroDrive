@@ -93,6 +93,8 @@ export interface VirtualDirectory {
   name: string;
   /** Original unsanitised torrent name. */
   originalName: string;
+  /** When the torrent was added (ms since epoch); keeps listing dates stable. */
+  modified?: number;
   /** Files within this torrent directory. */
   files: VirtualFile[];
 }
@@ -107,6 +109,8 @@ export interface VirtualFile {
   size: number;
   /** Index of this file's corresponding link in the torrent's links array (RD only). */
   linkIndex?: number;
+  /** The RD link itself, stored with the file list so Play needs no torrent lookup. */
+  link?: string;
 }
 
 /**

@@ -15,6 +15,7 @@ import {
   Menu,
   X,
   FileCode2,
+  PlayCircle,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -73,6 +74,18 @@ const SIDEBAR_SECTIONS: SidebarSection[] = [
     id: 'environment-variables',
     label: 'Environment Variables',
     icon: Variable,
+  },
+  {
+    id: 'reliable-playback',
+    label: 'Reliable Playback',
+    icon: PlayCircle,
+    children: [
+      { id: 'playback-check', label: 'Check your setup' },
+      { id: 'playback-plex', label: 'Plex settings' },
+      { id: 'playback-cache', label: 'Cache and warm-up' },
+      { id: 'playback-watchtower', label: 'Updates' },
+      { id: 'playback-troubleshooting', label: 'Troubleshooting' },
+    ],
   },
   {
     id: 'integrations',

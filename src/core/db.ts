@@ -55,7 +55,7 @@ export function getDb(): Database {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  db = new Database(dbPath, { create: true });
+  db = openDatabaseSafely(dbPath);
 
   // WAL mode provides better concurrent read performance
   db.exec('PRAGMA journal_mode = WAL');
@@ -67,6 +67,87 @@ export function getDb(): Database {
 
   console.log(`[${new Date().toISOString()}][db] SQLite database initialised at ${dbPath}`);
   return db;
+}
+
+/** Where daily copies of the database are kept. */
+export function backupDir(dbPath = config.dbPath): string {
+  return path.join(path.dirname(dbPath), "backups");
+}
+
+function newestBackup(dbPath: string): string | null {
+  const dir = backupDir(dbPath);
+  try {
+    const files = fs.readdirSync(dir).filter((f) => /^schrodrive-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort();
+    return files.length ? path.join(dir, files[files.length - 1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Opens the database, and if it is damaged (a power cut mid-write, a full
+ * disk) moves it aside and restores the newest daily backup, or starts empty.
+ * A damaged database used to stop SchroDrive starting at all.
+ */
+export function openDatabaseSafely(dbPath: string): Database {
+  const tryOpen = (): Database | null => {
+    let d: Database | null = null;
+    try {
+      d = new Database(dbPath, { create: true });
+      const row = d.query("PRAGMA quick_check").get() as Record<string, string> | null;
+      const result = row ? Object.values(row)[0] : "ok";
+      if (result !== "ok") throw new Error(String(result));
+      return d;
+    } catch (err: any) {
+      try { d?.close(); } catch { /* ignore */ }
+      console.error(`[${new Date().toISOString()}][db] ${dbPath} is damaged: ${err?.message || String(err)}`);
+      return null;
+    }
+  };
+  const first = tryOpen();
+  if (first) return first;
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  for (const suffix of ["", "-wal", "-shm"]) {
+    if (fs.existsSync(dbPath + suffix)) fs.renameSync(dbPath + suffix, `${dbPath}.corrupt-${stamp}${suffix}`);
+  }
+  const backup = newestBackup(dbPath);
+  if (backup) {
+    fs.copyFileSync(backup, dbPath);
+    console.error(`[${new Date().toISOString()}][db] restored ${path.basename(backup)}; the damaged copy is kept as ${path.basename(dbPath)}.corrupt-${stamp}`);
+  } else {
+    console.error(`[${new Date().toISOString()}][db] no backup to restore; starting with an empty database (the damaged copy is kept as ${path.basename(dbPath)}.corrupt-${stamp})`);
+  }
+  return tryOpen() ?? new Database(dbPath, { create: true });
+}
+
+/**
+ * Writes today's copy of the database (once a day) and keeps the newest
+ * `keep`. Returns the new backup's path, or null if today's already exists.
+ */
+export function backupDatabase(database: Database = getDb(), dbPath = config.dbPath, now = new Date(), keep = 7): string | null {
+  const dir = backupDir(dbPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `schrodrive-${now.toISOString().slice(0, 10)}.db`);
+  if (fs.existsSync(file)) return null;
+  database.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+  const all = fs.readdirSync(dir).filter((f) => /^schrodrive-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort();
+  for (const old of all.slice(0, Math.max(0, all.length - keep))) fs.rmSync(path.join(dir, old), { force: true });
+  return file;
+}
+
+/** Backs the database up now and then daily. */
+export function scheduleDatabaseBackups(): void {
+  const run = () => {
+    try {
+      const file = backupDatabase();
+      if (file) console.log(`[${new Date().toISOString()}][db] daily backup written: ${path.basename(file)}`);
+    } catch (err: any) {
+      console.warn(`[${new Date().toISOString()}][db] backup failed: ${err?.message || String(err)}`);
+    }
+  };
+  setTimeout(run, 10 * 60 * 1000);
+  setInterval(run, 6 * 60 * 60 * 1000);
 }
 
 /**
@@ -210,6 +291,29 @@ function runMigrations(database: Database): void {
     } catch (err: any) {
       console.error(`[${new Date().toISOString()}][db] Migration failed: ${err?.message}`);
     }
+  }
+  pruneRepeatedReviewAudit(database);
+}
+
+/**
+ * Older versions added an identical "recorded" audit row for every unresolved
+ * file on every organizer pass. Keeps the first row of each distinct result
+ * and reclaims the space. Cheap when there's nothing to remove.
+ */
+export function pruneRepeatedReviewAudit(database: Database): number {
+  try {
+    const { n } = database.prepare("SELECT count(*) AS n FROM organizer_review_audit").get() as any;
+    const { r } = database.prepare("SELECT count(*) AS r FROM organizer_reviews").get() as any;
+    if (n <= Math.max(1000, r * 20)) return 0;
+    const res = database.prepare(`DELETE FROM organizer_review_audit WHERE action = 'recorded' AND id NOT IN (
+      SELECT min(id) FROM organizer_review_audit WHERE action = 'recorded' GROUP BY review_id, payload_json)`).run();
+    const removed = Number(res.changes || 0);
+    if (removed > 10000) database.exec("VACUUM");
+    console.log(`[${new Date().toISOString()}][db] Removed ${removed} repeated organizer audit rows`);
+    return removed;
+  } catch (err: any) {
+    console.error(`[${new Date().toISOString()}][db] Audit cleanup failed: ${err?.message}`);
+    return 0;
   }
 }
 
@@ -569,6 +673,36 @@ export function loadAllRateLimitStates(): Map<string, RateLimitStateRecord> {
  * @param addedAt - Timestamp when the entry was added.
  * @param rawEntry - The raw JSON entry for full-fidelity recovery.
  */
+/** Removes an entry from the blacklist backup (it was taken off the blacklist). */
+export function removeBlacklistBackupEntry(name: string): void {
+  try {
+    getDb().prepare("DELETE FROM blacklist_backup WHERE lower(name) = lower(?)").run(name);
+  } catch (err: any) {
+    console.error(`[${new Date().toISOString()}][db] removeBlacklistBackupEntry error: ${err?.message}`);
+  }
+}
+
+/**
+ * Makes the backup match the blacklist file after it loaded cleanly, so
+ * entries removed from the blacklist can't come back from the backup.
+ */
+export function syncBlacklistBackup(names: string[]): number {
+  try {
+    const keep = new Set(names.map((n) => n.toLowerCase()));
+    const database = getDb();
+    const rows = database.prepare("SELECT name FROM blacklist_backup").all() as Array<{ name: string }>;
+    const del = database.prepare("DELETE FROM blacklist_backup WHERE name = ?");
+    let removed = 0;
+    database.transaction(() => {
+      for (const r of rows) if (!keep.has(String(r.name).toLowerCase())) { del.run(r.name); removed++; }
+    })();
+    return removed;
+  } catch (err: any) {
+    console.error(`[${new Date().toISOString()}][db] syncBlacklistBackup error: ${err?.message}`);
+    return 0;
+  }
+}
+
 export function backupBlacklistEntry(
   name: string,
   reason: string,
@@ -690,6 +824,15 @@ export function setCacheEntry(key: string, data: string, expiresAt: number): voi
  * @param key - The cache key to look up.
  * @returns The cached data string, or `null` if not found or expired.
  */
+/** Removes a cached response. */
+export function deleteCacheEntry(key: string): void {
+  try {
+    getDb().prepare('DELETE FROM response_cache WHERE cache_key = ?').run(key);
+  } catch (err: any) {
+    console.error(`[${new Date().toISOString()}][db] deleteCacheEntry error: ${err?.message}`);
+  }
+}
+
 export function getCacheEntry(key: string): string | null {
   try {
     const database = getDb();
