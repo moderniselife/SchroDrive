@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.13.0] - 2026-12-07
+*Status: faster, self-healing mounts*
+
+### Added ✨
+- **Cache warm-up** (`src/services/cacheWarmer.ts`): reads the start and end of what Plex shows in On Deck and each library's newest movies and episodes, so they start from the local cache. Measured on 156 files: average cold starts of 4.5s (TorBox), 11s (Real-Debrid) and 19s (WebDAV, up to 76s) become under 0.2s once cached. `CACHE_WARM_ENABLED=false` turns it off
+- **Plex recovery after outages** (`src/services/plexHeal.ts`): once every mount is healthy after startup or an outage, Plex is asked to rescan so files it marked unavailable while a mount was down come back. `PLEX_REFRESH_ON_MOUNT=false` turns it off
+- **`MOUNT_CACHE_DIR`**: keep the rclone file cache on a bigger disk
+
+### Changed ⚡
+- **Faster debrid reads** (`src/core/config.ts`, `docker-compose.yml`): 32M read-ahead and chunks, no chunk limit. The shipped compose file overrode the code defaults with no read-ahead, 8M chunks and a 10s directory cache; Real-Debrid sustained reads went from 8 to 16 MB/s
+- **Persistent full VFS cache** for debrid and external WebDAV mounts, stored with the app data (or `MOUNT_CACHE_DIR`) instead of the container's temp space
+- **External WebDAV defaults** (`src/services/mount.ts`): full cache, 32M chunks and a 2 minute stall timeout
+- **rclone v1.76.0** from the official release instead of Debian's v1.60 (2022)
+- rclone's directory cache is refreshed as soon as torrents are added or removed
+
+### Fixed 🐛
+- **Remounts lost settings** (`src/services/mount.ts`): a debrid remount dropped uid/gid, permissions and cache flags
+- **Unavailable files corrupted mount reads** (`src/services/webdavBridge.ts`): an rclone or byte-range read now gets a retryable 503 instead of the fallback video's bytes
+
 ### Version [0.12.3] - 2026-12-07
 *Status: dead scanner safety, Real-Debrid playback under rate limits*
 
