@@ -21,6 +21,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { randomBytes } from "crypto";
 import { spawnSync, spawn } from "child_process";
 import { config, providersSet } from "../core/config";
 import { WebDAVBridge } from "./webdavBridge";
@@ -34,6 +35,94 @@ import { sleep } from "../core/utils";
 
 /** Temporary directory for rclone config and logs. Initialised by mountVirtualDrive. */
 let tmpDir = path.join(os.tmpdir(), "schrodrive");
+
+interface RcloneRcCredentials {
+  username: string;
+  password: string;
+}
+
+/** Credentials are generated per provider and live only for this process. */
+const activeRcloneRcCredentials = new Map<string, RcloneRcCredentials>();
+
+/** Keep the RC port mapping identical for initial mounts, refreshes and remounts. */
+function providerRcloneRcPort(providerName: string): number {
+  if (config.mountRcloneRcPort <= 0) return 0;
+  const providerIndex = config.providers.indexOf(providerName);
+  return providerIndex >= 0 ? config.mountRcloneRcPort + providerIndex : 0;
+}
+
+function rcloneRcCredentials(providerName: string): RcloneRcCredentials {
+  const existing = activeRcloneRcCredentials.get(providerName);
+  if (existing) return existing;
+  const credentials = {
+    username: `schrodrive-${randomBytes(12).toString("hex")}`,
+    password: randomBytes(24).toString("base64url"),
+  };
+  activeRcloneRcCredentials.set(providerName, credentials);
+  return credentials;
+}
+
+function rcloneRcArgs(providerName: string): string[] {
+  const port = providerRcloneRcPort(providerName);
+  if (port <= 0) return [];
+  const credentials = rcloneRcCredentials(providerName);
+  return [
+    "--rc",
+    `--rc-addr=127.0.0.1:${port}`,
+    `--rc-user=${credentials.username}`,
+    `--rc-pass=${credentials.password}`,
+  ];
+}
+
+/**
+ * Works out how to launch a debrid provider mount.
+ *
+ * rclone cannot combine `--rc` with `--daemon`: the parent starts the remote
+ * control server, then the daemonised child tries to bind the same port, fails
+ * with "address already in use" and the mount never comes up. With RC enabled,
+ * rclone therefore runs in the foreground as a detached child process instead.
+ */
+export function getRcloneLaunch(args: string[]): { args: string[]; detached: boolean } {
+  const detached = args.includes("--rc");
+  return { args: detached ? args : [...args, "--daemon"], detached };
+}
+
+/** Foreground (RC-enabled) rclone processes, keyed by mount path. */
+const foregroundMounts = new Map<string, ReturnType<typeof spawn>>();
+
+function spawnProviderMount(args: string[]) {
+  const launch = getRcloneLaunch(args);
+  const child = spawn(config.rclonePath, launch.args, { stdio: "inherit", detached: launch.detached });
+  if (launch.detached) {
+    child.unref();
+    foregroundMounts.set(args[2], child); // args: mount <remote> <path> ...
+  }
+  return child;
+}
+
+/** Returns the authenticated local RC endpoint for provider-scoped refreshes. */
+export function getProviderRcloneRcRequest(providerName: string): {
+  url: string;
+  headers: Record<string, string>;
+} | null {
+  const port = providerRcloneRcPort(providerName);
+  if (port <= 0) return null;
+  const credentials = rcloneRcCredentials(providerName);
+  const token = Buffer.from(`${credentials.username}:${credentials.password}`).toString("base64");
+  return {
+    url: `http://127.0.0.1:${port}/vfs/refresh`,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Basic ${token}`,
+    },
+  };
+}
+
+function displayRcloneArgs(args: string[]): string {
+  return args
+    .map((arg) => arg.startsWith("--rc-user=") ? "--rc-user=<redacted>" : arg.startsWith("--rc-pass=") ? "--rc-pass=<redacted>" : arg)
+    .join(" ");
+}
 
 // ===========================================================================
 // External WebDAV Mount Config
@@ -430,6 +519,62 @@ export async function refreshBridges(): Promise<void> {
   for (const b of activeBridges.values()) {
     await b.refresh();
   }
+}
+
+/**
+ * Refreshes one provider's source and mounted VFS caches.
+ *
+ * A completed debrid item can be absent from the mounted view because two
+ * independent caches are stale: the API-backed WebDAV bridge and rclone's
+ * directory cache. Refresh both once, before the ARR bridge scans the mount.
+ * The operation is deliberately provider-scoped and has no retry loop.
+ */
+export async function refreshProviderMountCache(providerIds?: string[]): Promise<boolean> {
+  const providers = providerIds?.length
+    ? config.providers.filter((provider) => providerIds.includes(provider))
+    : [...config.providers];
+  let refreshed = false;
+
+  for (const providerName of providers) {
+    const bridge = activeBridges.get(providerName);
+    if (bridge) {
+      try {
+        await bridge.refresh();
+        refreshed = true;
+      } catch (err: any) {
+        console.warn(
+          `[${new Date().toISOString()}][mount] WebDAV bridge refresh failed for ${providerName}: ${err?.message || String(err)}`,
+        );
+      }
+    }
+
+    const rc = getProviderRcloneRcRequest(providerName);
+    if (!rc) continue;
+
+    for (const dir of ["/", "/__all__", "/movies", "/shows"]) {
+      try {
+        const response = await fetch(rc.url, {
+          method: "POST",
+          headers: rc.headers,
+          body: JSON.stringify({ fs: `${providerName}:`, dir, recursive: "false" }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) {
+          console.warn(
+            `[${new Date().toISOString()}][mount] rclone VFS refresh returned HTTP ${response.status} for ${providerName}${dir}`,
+          );
+          continue;
+        }
+        refreshed = true;
+      } catch (err: any) {
+        console.warn(
+          `[${new Date().toISOString()}][mount] rclone VFS refresh failed for ${providerName}${dir}: ${err?.message || String(err)}`,
+        );
+      }
+    }
+  }
+
+  return refreshed;
 }
 
 /**
@@ -956,7 +1101,11 @@ export async function mountVirtualDrive(): Promise<void> {
   // Phase 2: Build rclone config (uses direct WebDAV or bridge endpoints)
   // -----------------------------------------------------------------------
   const cfg = buildRcloneConfigFile(bridgePorts);
-  if (!cfg) {
+  // External WebDAV and cloud-links mounts write their own rclone configs, so
+  // they must still run when there is no debrid or cloud provider to mount.
+  const hasStandaloneMounts =
+    config.cloudLinksEnabled || (config.webdavMountsEnabled && loadWebdavMounts().length > 0);
+  if (!cfg && !hasStandaloneMounts) {
     console.warn(`[${new Date().toISOString()}][mount] No mount sources configured. Skipping FUSE mount.`);
     console.warn(`[${new Date().toISOString()}][mount] Provide WebDAV credentials OR API keys with WEBDAV_BRIDGE_ENABLED=true.`);
     return;
@@ -974,21 +1123,21 @@ export async function mountVirtualDrive(): Promise<void> {
   const mounts: MountTarget[] = [];
   // Mount if we have direct WebDAV OR a running bridge
   if (ps.has("realdebrid") && (hasDirectWebDAV("realdebrid") || bridgePorts.has("realdebrid"))) {
-    mounts.push({ remote: "rd:", path: path.join(base, "realdebrid") });
+    mounts.push({ remote: "rd:", path: path.join(base, "realdebrid"), provider: "realdebrid" });
   }
   if (ps.has("torbox") && (hasDirectWebDAV("torbox") || bridgePorts.has("torbox"))) {
-    mounts.push({ remote: "torbox:", path: path.join(base, "torbox") });
+    mounts.push({ remote: "torbox:", path: path.join(base, "torbox"), provider: "torbox" });
   }
   if (ps.has("alldebrid") && (hasDirectWebDAV("alldebrid") || bridgePorts.has("alldebrid"))) {
-    mounts.push({ remote: "alldebrid:", path: path.join(base, "alldebrid") });
+    mounts.push({ remote: "alldebrid:", path: path.join(base, "alldebrid"), provider: "alldebrid" });
   }
   if (ps.has("premiumize") && (hasDirectWebDAV("premiumize") || bridgePorts.has("premiumize"))) {
-    mounts.push({ remote: "premiumize:", path: path.join(base, "premiumize") });
+    mounts.push({ remote: "premiumize:", path: path.join(base, "premiumize"), provider: "premiumize" });
   }
 
   if (!mounts.length) {
-    console.warn(`[${new Date().toISOString()}][mount] No providers ready to mount.`);
-    return;
+    // Not fatal: cloud, cloud-links and external WebDAV mounts are handled below.
+    console.warn(`[${new Date().toISOString()}][mount] No debrid providers ready to mount.`);
   }
 
   for (const m of mounts) {
@@ -1057,9 +1206,16 @@ export async function mountVirtualDrive(): Promise<void> {
     }
     args.push(`--log-file=${logFile}`);
 
-    args.push("--daemon");
-    console.log(`[${new Date().toISOString()}][mount] rclone ${args.join(" ")}`);
-    const p = spawn(config.rclonePath, args, { stdio: "inherit" });
+    if (m.provider) {
+      const rcArgs = rcloneRcArgs(m.provider);
+      if (rcArgs.length) {
+        args.push(...rcArgs);
+        console.log(`[${new Date().toISOString()}][mount] rclone RC enabled for ${m.provider} on ${rcArgs[1].replace("--rc-addr=", "")}`);
+      }
+    }
+
+    console.log(`[${new Date().toISOString()}][mount] rclone ${displayRcloneArgs(getRcloneLaunch(args).args)}`);
+    const p = spawnProviderMount(args);
     p.on("error", (e) => {
       console.error(`[${new Date().toISOString()}][mount] failed`, { remote: m.remote, err: (e as any)?.message });
     });
@@ -1093,7 +1249,7 @@ export async function mountVirtualDrive(): Promise<void> {
                      config.gdriveServiceAccountFile || config.gdriveToken ||
                      config.onedriveToken;
 
-    if (hasCloud) {
+    if (hasCloud && cfg) {
       const cloudPath = path.join(base, 'cloud');
       ensureDir(cloudPath, { cleanupOnStale: true });
 
@@ -1304,11 +1460,11 @@ export async function mountVirtualDrive(): Promise<void> {
         wdConfigLines.push('');
         fs.writeFileSync(wdConfigPath, wdConfigLines.join('\n'), 'utf-8');
 
-        // Test the remote before mounting
-        const testOk = await testRemote(`webdav-${mountName}:`, wdConfigPath);
-        if (!testOk) {
-          console.warn(`[${new Date().toISOString()}][mount] WebDAV "${entry.name}" — remote test failed, skipping mount`);
-          continue;
+        // Test the remote before mounting, allowing for a briefly unavailable server
+        let testOk = false;
+        for (let attempt = 1; attempt <= 3 && !testOk; attempt++) {
+          if (attempt > 1) await sleep(5000);
+          testOk = await testRemote(`webdav-${mountName}:`, wdConfigPath);
         }
 
         // Build rclone mount args — start with defaults, then apply user overrides
@@ -1354,17 +1510,29 @@ export async function mountVirtualDrive(): Promise<void> {
         if (typeof config.mountUid === 'number') wdArgs.push('--uid', String(config.mountUid));
         if (typeof config.mountGid === 'number') wdArgs.push('--gid', String(config.mountGid));
 
-        console.log(`[${new Date().toISOString()}][mount] rclone mount webdav-${mountName}: ${mountPath} ${wdArgs.slice(2).join(' ')}`);
-        spawn(config.rclonePath, wdArgs, { stdio: 'inherit' });
-
+        // Registered even when the test failed, so the health monitor retries it
         mounts.push({
           remote: `webdav-${mountName}:`,
           path: mountPath,
           configPath: wdConfigPath,
-          customArgs: wdArgs.filter(a => a !== '--daemon'),
+          // attemptRemount() prepends "mount <remote> <path>", so keep only the flags
+          customArgs: wdArgs.slice(3).filter(a => a !== '--daemon'),
         });
 
-        console.log(`[${new Date().toISOString()}][mount] ✅ WebDAV "${entry.name}" mounted at ${mountPath}`);
+        if (!testOk) {
+          console.warn(`[${new Date().toISOString()}][mount] WebDAV "${entry.name}" — remote test failed, the health monitor will retry`);
+          continue;
+        }
+
+        console.log(`[${new Date().toISOString()}][mount] rclone mount webdav-${mountName}: ${mountPath} ${wdArgs.slice(3).join(' ')}`);
+        spawn(config.rclonePath, wdArgs, { stdio: 'inherit' });
+
+        await sleep(3000);
+        if (isMountpointByDevice(mountPath)) {
+          console.log(`[${new Date().toISOString()}][mount] ✅ WebDAV "${entry.name}" mounted at ${mountPath}`);
+        } else {
+          console.warn(`[${new Date().toISOString()}][mount] WebDAV "${entry.name}" not mounted yet — see ${path.join(tmpDir, `rclone-webdav-${mountName}.log`)}`);
+        }
       }
     }
   }
@@ -1450,6 +1618,8 @@ const MOUNT_ERROR_PATTERNS = [
 interface MountTarget {
   remote: string;
   path: string;
+  /** Provider name for targeted rclone RC invalidation. */
+  provider?: string;
   /** Optional rclone config file path (e.g. cloud-links uses a dedicated config). */
   configPath?: string;
   /** Optional custom mount args — used instead of debrid config-driven args on remount. */
@@ -1573,6 +1743,10 @@ async function attemptRemount(mount: MountTarget, rcloneConfigPath: string): Pro
   // Unmount the stale FUSE mount
   cleanupMountPath(mount.path);
 
+  // A hung foreground rclone would keep its RC port and block the new one
+  foregroundMounts.get(mount.path)?.kill("SIGKILL");
+  foregroundMounts.delete(mount.path);
+
   // Wait a moment for cleanup
   await sleep(2000);
 
@@ -1634,11 +1808,13 @@ async function attemptRemount(mount: MountTarget, rcloneConfigPath: string): Pro
     args.push(`--log-file=${logFile}`);
   }
 
-  args.push("--daemon");
+  if (mount.provider) {
+    args.push(...rcloneRcArgs(mount.provider));
+  }
 
-  console.log(`[${ts()}][mount-health] re-mounting: rclone ${args.join(" ")}`);
+  console.log(`[${ts()}][mount-health] re-mounting: rclone ${displayRcloneArgs(getRcloneLaunch(args).args)}`);
 
-  const p = spawn(config.rclonePath, args, { stdio: "inherit" });
+  const p = spawnProviderMount(args);
   p.on("error", (e) => {
     console.error(`[${ts()}][mount-health] remount failed for ${mount.remote}`, { err: (e as any)?.message });
   });

@@ -861,6 +861,7 @@ All configuration is done via environment variables. Below is the complete refer
 |----------|---------|-------------|
 | `MOUNT_BASE` | `/mnt/schrodrive` (Linux) / `/Volumes/SchroDrive` (macOS) | Base mount directory |
 | `RCLONE_PATH` | `rclone` | Path to rclone binary |
+| `MOUNT_RCLONE_RC_PORT` | `5572` | Local rclone RC base port for targeted mount-cache refresh; set to `0` to disable |
 | `MOUNT_ALLOW_OTHER` | `true` | Allow other users to access mount |
 | `MOUNT_UID` / `PUID` | — | UID for mounted files |
 | `MOUNT_GID` / `PGID` | — | GID for mounted files |
@@ -912,6 +913,12 @@ All configuration is done via environment variables. Below is the complete refer
 | `ARR_BRIDGE_PORT` | `8282` | Port for the *arr bridge (add as qBittorrent in Radarr/Sonarr) |
 | `ARR_DOWNLOADS_PATH` | `<MOUNT_BASE>/downloads` | Optional staging path when Radarr/Sonarr share a custom path; it must be visible at the same path to the bridge and *arr |
 
+The bridge matches tracked downloads by the provider and persisted torrent ID.
+An ID is considered deleted only when the provider returns a complete,
+authoritative inventory without that ID. Provider outages, rate limits, cached
+responses, empty partial listings, and downloads that are still present are not
+treated as failures; no timeout is applied to the download duration.
+
 ### 🔄 Provider Reconciliation
 
 After the initial historical library import performed in Radarr/Sonarr,
@@ -933,6 +940,13 @@ not delete or repair provider content.
 The provider adapter uses the common `DebridProvider` contract. See
 [`docs/provider-reconciliation.md`](docs/provider-reconciliation.md) for
 provider capability and live-validation status.
+
+When a provider implements `getTorrentStatus(torrentId)`, reconciliation uses a
+provider-scoped tri-state lookup: `present`, `missing`, or `unknown`. A tracked
+submission is considered deleted only when every submitted provider ID returns
+an explicit `missing` result. Timeouts, rate limits, partial or malformed
+responses, and other transient failures remain `unknown` and never trigger a
+deletion transition.
 
 ### 📁 Organiser
 

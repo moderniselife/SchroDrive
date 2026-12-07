@@ -34,6 +34,7 @@ import type {
   AddMagnetResult,
   VirtualDirectory,
   VirtualFile,
+  TorrentStatusResult,
 } from './index';
 
 // ===========================================================================
@@ -274,7 +275,51 @@ export class AllDebridProvider implements DebridProvider {
    * @returns An array of normalised torrent info objects.
    */
   async listTorrents(): Promise<TorrentInfo[]> {
-    if (!this.isConfigured()) return [];
+    return (await this.listTorrentsWithStatus()).torrents;
+  }
+
+  /**
+   * Looks up one magnet directly by its persisted AllDebrid ID.
+   * An explicit not-found response is authoritative; cached or transient
+   * failures remain unknown and never prove deletion.
+   */
+  async getTorrentStatus(torrentId: string): Promise<TorrentStatusResult> {
+    if (!this.isConfigured()) return { status: 'unknown', reason: 'provider not configured' };
+    if (this.isRateLimited()) return { status: 'unknown', reason: 'provider rate limited' };
+
+    await rateLimiter.throttle(PROVIDER_NAME);
+    try {
+      const url = buildUrl('/v4.1/magnet/status', { id: torrentId });
+      const res = await axiosIPv4.post(url, null, { headers: authHeaders(), timeout: 20000 });
+      rateLimiter.recordSuccess(PROVIDER_NAME);
+      const data = unwrapResponse(res, 'get magnet status');
+      const magnet = Array.isArray(data?.magnets) ? data.magnets[0] : data?.magnets;
+      if (!magnet || typeof magnet !== 'object') {
+        return { status: 'unknown', reason: 'provider returned an invalid magnet payload' };
+      }
+      const torrent = this.normaliseTorrents([magnet])[0];
+      return torrent?.id === String(torrentId)
+        ? { status: 'present', torrent }
+        : { status: 'unknown', reason: 'provider returned a mismatched magnet ID' };
+    } catch (err: any) {
+      const hasProviderResponse = Boolean(err?.response);
+      const responseBody = hasProviderResponse ? JSON.stringify(err.response.data || {}).toLowerCase() : '';
+      const code = String(err?.response?.data?.error?.code || '').toLowerCase();
+      if (err?.response?.status === 404 || (hasProviderResponse && /not[ _-]?found|does not exist|unknown id/.test(`${code} ${responseBody}`))) {
+        return { status: 'missing' };
+      }
+      this.handleError(err, `get magnet status ${torrentId}`);
+      return { status: 'unknown', reason: err?.message || 'provider lookup failed' };
+    }
+  }
+
+  /**
+   * Status-aware variant used by the Arr bridge. Cached or empty responses
+   * returned during rate limits/errors are deliberately marked incomplete so
+   * callers never interpret them as proof that a submitted magnet vanished.
+   */
+  async listTorrentsWithStatus(): Promise<{ torrents: TorrentInfo[]; complete: boolean }> {
+    if (!this.isConfigured()) return { torrents: [], complete: false };
 
     // Return cached data if rate-limited
     if (rateLimiter.isRateLimited(PROVIDER_NAME)) {
@@ -282,10 +327,10 @@ export class AllDebridProvider implements DebridProvider {
       const cached = rateLimiter.getCache<any[]>(TORRENT_LIST_CACHE_KEY);
       if (cached) {
         console.warn(`[${new Date().toISOString()}][ad] rate limited, returning cached list (${cached.length} items, wait ${waitTime}s)`);
-        return this.normaliseTorrents(cached);
+        return { torrents: this.normaliseTorrents(cached), complete: false };
       }
       console.warn(`[${new Date().toISOString()}][ad] rate limited, no cache available (wait ${waitTime}s)`);
-      return [];
+      return { torrents: [], complete: false };
     }
 
     await rateLimiter.throttle(PROVIDER_NAME);
@@ -300,16 +345,16 @@ export class AllDebridProvider implements DebridProvider {
 
       rateLimiter.setCache(TORRENT_LIST_CACHE_KEY, magnets);
       console.log(`[${new Date().toISOString()}][ad] fetched ${magnets.length} magnets`);
-      return this.normaliseTorrents(magnets);
+      return { torrents: this.normaliseTorrents(magnets), complete: true };
     } catch (err: any) {
       this.handleError(err, 'list torrents');
 
       const cached = rateLimiter.getCache<any[]>(TORRENT_LIST_CACHE_KEY);
       if (cached) {
         console.log(`[${new Date().toISOString()}][ad] returning cached list on error (${cached.length} items)`);
-        return this.normaliseTorrents(cached);
+        return { torrents: this.normaliseTorrents(cached), complete: false };
       }
-      return [];
+      return { torrents: [], complete: false };
     }
   }
 

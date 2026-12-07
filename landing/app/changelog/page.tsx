@@ -34,6 +34,17 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.12.2',
+    date: '2026-12-07',
+    emoji: '🔧',
+    tagline: 'debrid mount fix, external WebDAV and cloud-links reliability',
+    changes: [
+      { category: 'Fixed', text: 'Debrid mounts start again: rclone remote control is no longer combined with daemon mode' },
+      { category: 'Fixed', text: 'External WebDAV and cloud-links mount without a debrid provider; WebDAV connection and remount handling is more reliable' },
+      { category: 'Fixed', text: 'Cloud-links folders no longer appear empty on first access' },
+    ],
+  },
+  {
     version: 'v0.12.1',
     date: '2026-10-13',
     emoji: '🛡️',

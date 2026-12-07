@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.12.2] - 2026-12-07
+*Status: debrid mount fix, external WebDAV and cloud-links reliability*
+
+### Fixed 🐛
+- **Debrid mounts failed to start** (`src/services/mount.ts`): rclone cannot combine `--rc` with `--daemon`, so every provider mount exited with `address already in use` and stayed empty. RC-enabled mounts now run as detached foreground processes
+- **External WebDAV and cloud-links skipped without a debrid provider** (`src/services/mount.ts`): they now mount on their own
+- **External WebDAV remounts** (`src/services/mount.ts`): remounting passed the remote and path to rclone twice
+- **Briefly unavailable WebDAV servers** (`src/services/mount.ts`): the connection test is retried, the health monitor picks up failures, and success is only logged once mounted
+- **Empty cloud-links folders** (`src/services/cloudLinks/bridge.ts`): MEGA, Google Drive and Dropbox folders no longer return an empty listing that rclone then caches for a day
+
+### Changed
+- **Arr reconciliation and organizer follow-ups** (#138 to #145, thanks @samtruman): authoritative library paths, safer release matching and deletion, provider-scoped torrent status checks
+
 ### Version [0.12.1] - 2026-10-13
 *Status: reconciliation follow-ups, provider mount state, mount guard hardening*
 

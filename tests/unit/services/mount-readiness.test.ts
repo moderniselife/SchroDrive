@@ -2,12 +2,79 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { config } from "../../../src/core/config";
-import { evaluateMountReadiness } from "../../../src/services/mount";
+import { evaluateMountReadiness, refreshProviderMountCache } from "../../../src/services/mount";
 import { organizeOnce } from "../../../src/services/organizer";
 
 const mountInfoFor = (mountPath: string) => `42 24 0:42 / ${mountPath.replace(/ /g, "\\\\040")} rw,relatime - fuse.rclone rclone rw`;
 
 describe("shared mount readiness guard", () => {
+  test("refreshes the selected provider bridge and rclone VFS roots once", async () => {
+    const originalProviders = config.providers;
+    const originalRcPort = config.mountRcloneRcPort;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<{ url: string; body: string; headers: HeadersInit; signal?: AbortSignal }> = [];
+
+    config.providers = ["alldebrid"];
+    config.mountRcloneRcPort = 19072;
+    globalThis.fetch = (async (input, init) => {
+      requests.push({
+        url: String(input),
+        body: String(init?.body || ""),
+        headers: init?.headers || {},
+        signal: init?.signal,
+      });
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      await expect(refreshProviderMountCache(["alldebrid"])).resolves.toBe(true);
+      expect(requests).toHaveLength(4);
+      expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
+        "/vfs/refresh",
+        "/vfs/refresh",
+        "/vfs/refresh",
+        "/vfs/refresh",
+      ]);
+      expect(requests.map((request) => JSON.parse(request.body).dir)).toEqual([
+        "/",
+        "/__all__",
+        "/movies",
+        "/shows",
+      ]);
+      expect(requests.every((request) => JSON.parse(request.body).fs === "alldebrid:")).toBe(true);
+      expect(requests.every((request) => JSON.parse(request.body).recursive === "false")).toBe(true);
+      expect(requests.every((request) => new Headers(request.headers).get("authorization")?.startsWith("Basic "))).toBe(true);
+      expect(requests.every((request) => request.signal instanceof AbortSignal)).toBe(true);
+    } finally {
+      config.providers = originalProviders;
+      config.mountRcloneRcPort = originalRcPort;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("does not issue rclone refresh requests when the feature is disabled", async () => {
+    const originalProviders = config.providers;
+    const originalRcPort = config.mountRcloneRcPort;
+    const originalFetch = globalThis.fetch;
+    let requestCount = 0;
+
+    config.providers = ["alldebrid"];
+    config.mountRcloneRcPort = 0;
+    globalThis.fetch = (async () => {
+      requestCount++;
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      await expect(refreshProviderMountCache(["alldebrid"])).resolves.toBe(false);
+      expect(requestCount).toBe(0);
+    } finally {
+      config.providers = originalProviders;
+      config.mountRcloneRcPort = originalRcPort;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("ready mountpoint with a responding non-empty filesystem is ready", async () => {
     const result = await evaluateMountReadiness(["/mnt/media"], {
       platform: "linux",
