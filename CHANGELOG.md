@@ -35,7 +35,7 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 - **Blacklist backup** kept removed entries, so a recovery would re-block them
 - **A damaged database stopped SchroDrive starting** (`src/core/db.ts`): it's now checked on open; a damaged file is moved aside and the newest daily backup (`DATA_DIR/backups`, last 7 kept) is restored, or SchroDrive starts with an empty one
 - **A stray error ended the process** and took every mount down; it's now logged and SchroDrive keeps running
-- **Overlapping background jobs**: organizer, Seerr poller, Seerr recovery and mount checks no longer start on top of a slow previous run
+- **Overlapping background jobs**: organizer, Seerr poller, Seerr recovery and sync, watchlist poller, *arr bridge status and mount polls, and mount checks no longer start on top of a slow previous run
 - **AllDebrid bridge port** clashed with Jackett (9117); it now defaults to 9128
 
 - **Doctor spots stacked mounts**: a config file bound into the `/data` volume next to the shared mount folder doubles on the host with every restart (16,384 copies on one server, until the container couldn't start). The doctor now flags it and the README explains the safe layout

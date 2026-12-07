@@ -24,7 +24,7 @@ import { config } from '../core/config';
 import { getDb } from '../core/db';
 import { registry } from '../providers';
 import type { AddMagnetResult, TorrentInfo, TorrentStatusResult } from '../providers';
-import { sanitiseName, base32ToHex } from '../core/utils';
+import { sanitiseName, base32ToHex, nonOverlapping } from '../core/utils';
 import { findProviderTorrentWithStatus, shouldPollTorrent, type ProviderInventory } from './arrBridgeStatus';
 import { refreshProviderMountCache } from './mount';
 
@@ -1170,19 +1170,16 @@ export async function startArrBridge(): Promise<void> {
 
   // Start polling services once (shared across concurrent test bridges)
   if (!statusPoller) {
-    statusPoller = setInterval(() => {
-      pollDebridStatus().catch((err) => {
-        console.error(`${LOG_PREFIX} Status poll error: ${err?.message}`);
-      });
-    }, STATUS_POLL_INTERVAL_MS);
+    // A slow provider can make one poll outlast the interval; never run two at once
+    statusPoller = setInterval(nonOverlapping(() => pollDebridStatus().catch((err) => {
+      console.error(`${LOG_PREFIX} Status poll error: ${err?.message}`);
+    })), STATUS_POLL_INTERVAL_MS);
   }
 
   if (!mountScanner) {
-    mountScanner = setInterval(() => {
-      scanMountsForCompleted().catch((err) => {
-        console.error(`${LOG_PREFIX} Mount scan error: ${err?.message}`);
-      });
-    }, MOUNT_SCAN_INTERVAL_MS);
+    mountScanner = setInterval(nonOverlapping(() => scanMountsForCompleted().catch((err) => {
+      console.error(`${LOG_PREFIX} Mount scan error: ${err?.message}`);
+    })), MOUNT_SCAN_INTERVAL_MS);
   }
 
   return new Promise((resolve, reject) => {

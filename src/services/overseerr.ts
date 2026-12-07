@@ -339,13 +339,13 @@ export function startOverseerrPoller() {
   runBackgroundSyncAndRecovery();
 
   // Schedule background historical sync (every 6 hours) and missing requests scanner (every 1 hour)
-  setInterval(async () => {
+  setInterval(nonOverlapping(async () => {
     try {
       await syncAllApprovedRequests();
     } catch (e: any) {
       console.error(`[${new Date().toISOString()}][poller-sync] Periodic sync error`, e?.message || String(e));
     }
-  }, 6 * 60 * 60 * 1000);
+  }), 6 * 60 * 60 * 1000);
 
   const recoveryTick = nonOverlapping(async () => {
     try {
