@@ -233,15 +233,21 @@ export async function isPlexStreaming(): Promise<boolean> {
 
 /** True while Plex is scanning a library (finding new or removed files). */
 export async function isPlexScanning(): Promise<boolean> {
+  return (await plexScanActivity()) !== null;
+}
+
+/** What Plex is scanning right now ("Scanning Movies, 21%"), or null. */
+export async function plexScanActivity(): Promise<string | null> {
   const plexUrl = config.plexUrl;
   const token = config.plexToken;
-  if (!plexUrl || !token) return false;
+  if (!plexUrl || !token) return null;
   const res = await axios.get(`${plexUrl.replace(/\/$/, '')}/activities`, {
     headers: { "X-Plex-Token": token, Accept: "application/json" },
     timeout: 5000,
   });
-  const activities = res.data?.MediaContainer?.Activity || [];
-  return activities.some((a: any) => a?.type === "library.update.section");
+  const scans = (res.data?.MediaContainer?.Activity || []).filter((a: any) => a?.type === "library.update.section");
+  if (!scans.length) return null;
+  return scans.map((a: any) => `${a.title || "Scanning"}${typeof a.progress === "number" ? `, ${a.progress}%` : ""}`).join("; ");
 }
 
 /**
