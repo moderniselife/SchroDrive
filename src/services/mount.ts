@@ -1014,6 +1014,19 @@ export function debridMountFlags(remote: string): string[] {
   return args;
 }
 
+/** Set once every mount has been started (used by /health at startup). */
+let mountsInitiated = false;
+
+/**
+ * Whether the container should report healthy yet. While mounting, a
+ * dependent container (Plex) that starts and scans would find empty folders
+ * and mark everything unavailable, so health waits for the mounts, but never
+ * longer than maxWaitMs, so a broken mount can't keep Plex down.
+ */
+export function startupHealthy(uptimeMs: number, maxWaitMs = 150_000): boolean {
+  return !config.runMount || mountsInitiated || uptimeMs >= maxWaitMs;
+}
+
 export async function mountVirtualDrive(): Promise<void> {
   const refreshTargets: RefreshTarget[] = [];
   // -----------------------------------------------------------------------
@@ -1620,6 +1633,7 @@ export async function mountVirtualDrive(): Promise<void> {
   }
 
   console.log(`[${new Date().toISOString()}][mount] All mounts initiated at ${base}`);
+  mountsInitiated = true;
   startWebdavRefresher(refreshTargets);
 
   // Start the mount health monitor to detect and recover from IO errors

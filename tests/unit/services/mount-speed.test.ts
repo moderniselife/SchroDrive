@@ -100,3 +100,14 @@ describe('Plex library settings', () => {
     expect(plexAutoUpdateWarning([])).toBeNull();
   });
 });
+
+import { startupHealthy } from '../../../src/services/mount';
+describe('startup health', () => {
+  test('waits for the mounts, but never past the limit', () => {
+    Object.assign(config, { runMount: true });
+    expect(startupHealthy(10_000)).toBe(false);
+    expect(startupHealthy(151_000)).toBe(true);
+    Object.assign(config, { runMount: false });
+    expect(startupHealthy(0)).toBe(true);
+  });
+});

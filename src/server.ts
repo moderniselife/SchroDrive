@@ -33,7 +33,7 @@ import { startAutoUpdater } from "./services/autoUpdate";
 import { getConfigWithSources, saveConfigToFile, triggerRestart, isRunningInDocker, CONFIG_SCHEMA } from "./core/configApi";
 import { logBuffer } from "./core/logger";
 import { rateLimiter } from "./core/rateLimiter";
-import { getBridgeStatuses, refreshProviderMountCache, getExternalWebdavStatus, getMountReadiness, evaluateMountReadiness } from "./services/mount";
+import { startupHealthy, getBridgeStatuses, refreshProviderMountCache, getExternalWebdavStatus, getMountReadiness, evaluateMountReadiness } from "./services/mount";
 import { getPreWarmStatus } from "./services/cloudLinks/bridge";
 import { getBlacklistEntries, getBlacklistCount, addToBlacklist, removeFromBlacklist, isBlacklisted } from "./core/blacklist";
 import { tokenRotator } from "./core/tokenRotator";
@@ -67,6 +67,11 @@ export function startServer() {
   /** GET /health — Simple liveness probe. */
   app.get("/health", (_req, res) => {
     const preWarm = getPreWarmStatus();
+    if (!startupHealthy(process.uptime() * 1000)) {
+      // Not healthy until the mounts are up, so Plex (depends_on: service_healthy)
+      // doesn't start scanning empty folders after a reboot
+      return res.status(503).json({ ok: false, starting: true, reason: "mounting drives" });
+    }
     res.json({
       ok: true,
       cloudLinksPreWarm: preWarm,
