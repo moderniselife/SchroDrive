@@ -20,6 +20,8 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 
 ### Fixed 🐛
 - **Background pollers piled up**: the *arr bridge status and mount polls, the watchlist poller and the Seerr sync no longer start on top of a slow previous run
+- **Fresh Real-Debrid links failed their first read**: RD's local CDN node answers 503 for a few seconds while it fetches a file it doesn't hold yet (2 of 10 random files in a test). The bridge now waits for the link to serve (up to ~10 s, checked with a one-byte read) before handing it to rclone
+- **Archived Real-Debrid packs came back**: after an archive was detected, an empty answer from RD restored the old (broken) file list from the stale copy. Both copies are now dropped
 - **Pre-warm could stall or use a lot of memory**: hung reads time out after 3 minutes, failed titles don't count against the cache budget, and listing the library keeps only what's needed
 
 ### Version [0.14.0] - 2026-12-08

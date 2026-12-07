@@ -46,3 +46,14 @@ describe('learning pack categories in the background', () => {
     }
   });
 });
+
+describe('forgetting a torrent\'s files', () => {
+  test('drops the stale fallback copy as well', () => {
+    const b = new WebDAVBridge({ provider: 'realdebrid', port: 0 } as any) as any;
+    b.cache.setTorrentInfo('arch', [{ id: '1', name: 'e1.mkv', size: 1, linkIndex: 0 }]);
+    expect(b.cache.getStaleTorrentInfo('arch')).toHaveLength(1);
+    b.cache.forgetTorrentInfo('arch');
+    expect(b.cache.getStaleTorrentInfo('arch')).toBeNull();
+    expect(b.cache.getTorrentInfo('arch')).toBeNull();
+  });
+});

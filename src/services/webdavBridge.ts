@@ -541,6 +541,8 @@ class BridgeCache {
    */
   forgetTorrentInfo(torrentId: string): void {
     this.torrentInfoCache.delete(torrentId);
+    // The stale copy too, or an empty answer would bring the old list back
+    this.staleTorrentInfo.delete(torrentId);
   }
 
   setTorrentInfo(torrentId: string, files: VirtualFile[]): void {
@@ -1076,6 +1078,32 @@ export async function probeDownloadUrl(url: string, timeoutMs = 5000): Promise<"
   } catch {
     return "ok";
   }
+}
+
+/**
+ * Waits while a fresh download link answers 503/429. Real-Debrid's local CDN
+ * node (syd2-4 for Sydney) answers 503 for a few seconds while it fetches a
+ * file it doesn't hold yet; handing that link to rclone straight away makes
+ * the first read fail. A one-byte check from the same city costs ~50 ms.
+ */
+export async function waitUntilServing(
+  url: string,
+  tries = 8,
+  gapMs = 1500,
+  check: (u: string) => Promise<number> = async (u) => {
+    const res = await fetch(u, { headers: { Range: "bytes=0-0" }, redirect: "follow", signal: AbortSignal.timeout(5000) });
+    try { await res.body?.cancel(); } catch { /* ignore */ }
+    return res.status;
+  },
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<boolean> {
+  for (let i = 0; i < tries; i++) {
+    let status = 0;
+    try { status = await check(url); } catch { return true; } // can't tell; let rclone try
+    if (status !== 503 && status !== 429) return true;
+    if (i < tries - 1) await wait(gapMs);
+  }
+  return false;
 }
 
 /** True for requests from an rclone mount or for a byte range of the file. */
@@ -2057,6 +2085,10 @@ export class WebDAVBridge {
       );
 
       if (url) {
+        // A fresh Real-Debrid link can answer 503 while its CDN node fetches the file
+        if (this.provider === "realdebrid" && !(await waitUntilServing(url))) {
+          logWarn(this.provider, `Download link for ${file.name} still answers 503 after ~10 s; passing it on anyway`);
+        }
         this.cache.setDownloadUrl(cacheKey, url);
         this.cache.urlCheckedAt.set(cacheKey, Date.now());
         // Successful resolution — reset failure counter
