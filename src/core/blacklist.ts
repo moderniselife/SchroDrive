@@ -13,7 +13,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { config } from "./config";
-import { backupBlacklistEntry, recoverBlacklistFromDb } from "./db";
+import { backupBlacklistEntry, recoverBlacklistFromDb, removeBlacklistBackupEntry, syncBlacklistBackup } from "./db";
 
 // ===========================================================================
 // Types
@@ -67,6 +67,8 @@ export function loadBlacklist(): void {
       blacklistEntries = parsed;
       blacklistSet = new Set(blacklistEntries.map((e) => e.name.toLowerCase()));
       console.log(`[${new Date().toISOString()}][blacklist] Loaded ${blacklistSet.size} entries from ${BLACKLIST_PATH}`);
+      const stale = syncBlacklistBackup(blacklistEntries.map((e) => e.name));
+      if (stale) console.log(`[${new Date().toISOString()}][blacklist] Dropped ${stale} backup entries no longer on the blacklist`);
     } else {
       console.log(`[${new Date().toISOString()}][blacklist] No blacklist file found, starting empty`);
     }
@@ -196,6 +198,7 @@ export function removeFromBlacklist(name: string): boolean {
   blacklistSet.delete(normalised);
   blacklistEntries = blacklistEntries.filter((e) => e.name.toLowerCase() !== normalised);
   saveBlacklist();
+  removeBlacklistBackupEntry(name);
   console.log(`[${new Date().toISOString()}][blacklist] removed: "${name}"`);
   return true;
 }

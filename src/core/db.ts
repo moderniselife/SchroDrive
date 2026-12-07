@@ -211,6 +211,29 @@ function runMigrations(database: Database): void {
       console.error(`[${new Date().toISOString()}][db] Migration failed: ${err?.message}`);
     }
   }
+  pruneRepeatedReviewAudit(database);
+}
+
+/**
+ * Older versions added an identical "recorded" audit row for every unresolved
+ * file on every organizer pass. Keeps the first row of each distinct result
+ * and reclaims the space. Cheap when there's nothing to remove.
+ */
+export function pruneRepeatedReviewAudit(database: Database): number {
+  try {
+    const { n } = database.prepare("SELECT count(*) AS n FROM organizer_review_audit").get() as any;
+    const { r } = database.prepare("SELECT count(*) AS r FROM organizer_reviews").get() as any;
+    if (n <= Math.max(1000, r * 20)) return 0;
+    const res = database.prepare(`DELETE FROM organizer_review_audit WHERE action = 'recorded' AND id NOT IN (
+      SELECT min(id) FROM organizer_review_audit WHERE action = 'recorded' GROUP BY review_id, payload_json)`).run();
+    const removed = Number(res.changes || 0);
+    if (removed > 10000) database.exec("VACUUM");
+    console.log(`[${new Date().toISOString()}][db] Removed ${removed} repeated organizer audit rows`);
+    return removed;
+  } catch (err: any) {
+    console.error(`[${new Date().toISOString()}][db] Audit cleanup failed: ${err?.message}`);
+    return 0;
+  }
 }
 
 // ===========================================================================
@@ -569,6 +592,36 @@ export function loadAllRateLimitStates(): Map<string, RateLimitStateRecord> {
  * @param addedAt - Timestamp when the entry was added.
  * @param rawEntry - The raw JSON entry for full-fidelity recovery.
  */
+/** Removes an entry from the blacklist backup (it was taken off the blacklist). */
+export function removeBlacklistBackupEntry(name: string): void {
+  try {
+    getDb().prepare("DELETE FROM blacklist_backup WHERE lower(name) = lower(?)").run(name);
+  } catch (err: any) {
+    console.error(`[${new Date().toISOString()}][db] removeBlacklistBackupEntry error: ${err?.message}`);
+  }
+}
+
+/**
+ * Makes the backup match the blacklist file after it loaded cleanly, so
+ * entries removed from the blacklist can't come back from the backup.
+ */
+export function syncBlacklistBackup(names: string[]): number {
+  try {
+    const keep = new Set(names.map((n) => n.toLowerCase()));
+    const database = getDb();
+    const rows = database.prepare("SELECT name FROM blacklist_backup").all() as Array<{ name: string }>;
+    const del = database.prepare("DELETE FROM blacklist_backup WHERE name = ?");
+    let removed = 0;
+    database.transaction(() => {
+      for (const r of rows) if (!keep.has(String(r.name).toLowerCase())) { del.run(r.name); removed++; }
+    })();
+    return removed;
+  } catch (err: any) {
+    console.error(`[${new Date().toISOString()}][db] syncBlacklistBackup error: ${err?.message}`);
+    return 0;
+  }
+}
+
 export function backupBlacklistEntry(
   name: string,
   reason: string,

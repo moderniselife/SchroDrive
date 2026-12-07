@@ -158,6 +158,15 @@ const LOG_PREFIX = "webdav-bridge";
  * @param message - The log message.
  * @param data - Optional structured data to include.
  */
+/**
+ * Per-request lines (every PROPFIND and file open) are only logged with
+ * WEBDAV_BRIDGE_VERBOSE=true: a Plex scan makes hundreds a minute.
+ */
+const VERBOSE = process.env.WEBDAV_BRIDGE_VERBOSE === "true";
+function logRequest(provider: string, message: string): void {
+  if (VERBOSE) log(provider, message);
+}
+
 function log(provider: string, message: string, data?: Record<string, unknown>): void {
   const prefix = `[${new Date().toISOString()}][${LOG_PREFIX}][${provider}]`;
   if (data) {
@@ -1258,7 +1267,7 @@ export class WebDAVBridge {
     const depth = req.headers["depth"] || "1";
     const lastModified = new Date().toUTCString();
 
-    log(this.provider, `PROPFIND ${path} (depth: ${depth})`);
+    logRequest(this.provider, `PROPFIND ${path} (depth: ${depth})`);
 
     // Root directory — list category directories
     if (path === "/" || path === "") {
@@ -1645,7 +1654,7 @@ export class WebDAVBridge {
       return;
     }
 
-    log(this.provider, `GET ${path} → 302 redirect`);
+    logRequest(this.provider, `GET ${path} → 302 redirect`);
     res.redirect(302, downloadUrl);
   }
 

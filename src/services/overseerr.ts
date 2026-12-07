@@ -204,7 +204,6 @@ export function startOverseerrPoller() {
         }
 
         if (processed.has(id)) {
-          console.log(`[${new Date().toISOString()}][poller] skip already processed`, { id });
           continue;
         }
 

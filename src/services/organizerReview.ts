@@ -83,8 +83,13 @@ export function recordOrganizerReview(sourcePath: string, parsed: ParsedMediaIde
     entry.id, entry.sourcePath, entry.sourceBasename, JSON.stringify(entry.parsed), entry.decision,
     entry.override ? JSON.stringify(entry.override) : null, entry.createdAt, entry.updatedAt,
   );
-  database.prepare("INSERT INTO organizer_review_audit (review_id, action, payload_json, created_at) VALUES (?, ?, ?, ?)")
-    .run(id, "recorded", JSON.stringify(parsed), now);
+  // The organizer re-checks unresolved files every pass; only a new review or
+  // a changed result belongs in the audit trail (it grew by a row per file
+  // per pass, reaching millions of rows)
+  if (!old || old.parsed_json !== JSON.stringify(parsed)) {
+    database.prepare("INSERT INTO organizer_review_audit (review_id, action, payload_json, created_at) VALUES (?, ?, ?, ?)")
+      .run(id, "recorded", JSON.stringify(parsed), now);
+  }
   return entry;
 }
 
