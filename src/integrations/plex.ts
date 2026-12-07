@@ -231,6 +231,19 @@ export async function isPlexStreaming(): Promise<boolean> {
   }
 }
 
+/** True while Plex is scanning a library (finding new or removed files). */
+export async function isPlexScanning(): Promise<boolean> {
+  const plexUrl = config.plexUrl;
+  const token = config.plexToken;
+  if (!plexUrl || !token) return false;
+  const res = await axios.get(`${plexUrl.replace(/\/$/, '')}/activities`, {
+    headers: { "X-Plex-Token": token, Accept: "application/json" },
+    timeout: 5000,
+  });
+  const activities = res.data?.MediaContainer?.Activity || [];
+  return activities.some((a: any) => a?.type === "library.update.section");
+}
+
 /**
  * Concurrent check across all configured media servers (Plex, Jellyfin, Emby)
  * to determine if any active streaming sessions are running.

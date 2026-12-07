@@ -881,7 +881,7 @@ All configuration is done via environment variables. Below is the complete refer
 | `WEBDAV_BRIDGE_ENABLED` | `true` | Enable API-to-WebDAV bridge |
 | `WEBDAV_BRIDGE_PORT_RD` | `9115` | RealDebrid bridge port |
 | `WEBDAV_BRIDGE_PORT_TB` | `9116` | TorBox bridge port |
-| `WEBDAV_BRIDGE_PORT_AD` | `9117` | AllDebrid bridge port |
+| `WEBDAV_BRIDGE_PORT_AD` | `9128` | AllDebrid bridge port |
 | `WEBDAV_BRIDGE_PORT_PM` | `9118` | Premiumize bridge port |
 | `WEBDAV_BRIDGE_PORT_DL` | `9119` | Debrid-Link bridge port |
 | `WEBDAV_BRIDGE_PORT_DB` | `9122` | Deepbrid bridge port |

@@ -16,6 +16,7 @@
  * @module server
  */
 
+import { checkUpdateSafety } from "./services/updateGuard";
 import express from "express";
 import cors from "cors";
 import fs from "fs";
@@ -62,6 +63,15 @@ export function startServer() {
       ok: true,
       cloudLinksPreWarm: preWarm,
     });
+  });
+
+  /**
+   * GET /api/update-safe — 200 when restarting now interrupts nobody, 409
+   * while someone is watching or Plex is scanning (see updateGuard.ts).
+   */
+  app.get("/api/update-safe", async (_req, res) => {
+    const result = await checkUpdateSafety();
+    res.status(result.safe ? 200 : 409).json(result);
   });
 
   // ===========================================================================

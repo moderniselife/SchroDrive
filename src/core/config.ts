@@ -233,7 +233,8 @@ export const config = {
   webdavBridgeEnabled: asBool(process.env.WEBDAV_BRIDGE_ENABLED, true),
   webdavBridgePortRD: asNumber(process.env.WEBDAV_BRIDGE_PORT_RD, 9115),
   webdavBridgePortTB: asNumber(process.env.WEBDAV_BRIDGE_PORT_TB, 9116),
-  webdavBridgePortAD: asNumber(process.env.WEBDAV_BRIDGE_PORT_AD, 9117),
+  // 9117 is Jackett's default port, so AllDebrid uses 9128
+  webdavBridgePortAD: asNumber(process.env.WEBDAV_BRIDGE_PORT_AD, 9128),
   webdavBridgePortPM: asNumber(process.env.WEBDAV_BRIDGE_PORT_PM, 9118),
   webdavBridgePortDL: asNumber(process.env.WEBDAV_BRIDGE_PORT_DL, 9119),
   webdavBridgePortDB: asNumber(process.env.WEBDAV_BRIDGE_PORT_DB, 9122),

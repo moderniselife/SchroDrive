@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { plexPathToLocal, filesFromPlexItems, warmOnce, warmFile, resetCacheWarmer } from '../../../src/services/cacheWarmer';
+import { plexPathToLocal, filesFromPlexItems, warmOnce, warmFile, resetCacheWarmer, interleave } from '../../../src/services/cacheWarmer';
 
 afterEach(() => resetCacheWarmer());
 
@@ -55,5 +55,12 @@ describe('warming', () => {
     expect(await warmOnce(candidates, toLocal, warm, () => t)).toBe(0); // bad still failing, others recent
     t += 25 * 60 * 60 * 1000;
     expect(await warmOnce(candidates, toLocal, warm, () => t)).toBe(2);
+  });
+});
+
+describe('several Plex users', () => {
+  test('each person\'s first titles are warmed before anyone\'s later ones', () => {
+    expect(interleave([['joe1', 'joe2', 'joe3'], ['kid1'], [], ['mum1', 'mum2']]))
+      .toEqual(['joe1', 'kid1', 'mum1', 'joe2', 'mum2', 'joe3']);
   });
 });

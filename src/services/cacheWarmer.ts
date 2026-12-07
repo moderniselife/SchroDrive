@@ -15,6 +15,7 @@ import * as fs from "fs";
 import * as path from "path";
 import axios from "axios";
 import { config } from "../core/config";
+import { getPlexViewers } from "../integrations/plexUsers";
 
 /** How often to look for titles to warm. */
 export const CACHE_WARM_INTERVAL_MS = Number(process.env.CACHE_WARM_INTERVAL_MS) || 20 * 60 * 1000;
@@ -72,9 +73,9 @@ export function filesFromPlexItems(items: any[], allVersions = false): string[] 
   return out;
 }
 
-async function plexGet(pathAndQuery: string): Promise<any[]> {
+async function plexGet(pathAndQuery: string, token = config.plexToken): Promise<any[]> {
   const res = await axios.get(`${config.plexUrl.replace(/\/$/, "")}${pathAndQuery}`, {
-    headers: { "X-Plex-Token": config.plexToken, Accept: "application/json" },
+    headers: { "X-Plex-Token": token, Accept: "application/json" },
     timeout: 20000,
   });
   return res.data?.MediaContainer?.Metadata || [];
@@ -88,23 +89,49 @@ async function plexDirectories(pathAndQuery: string): Promise<any[]> {
   return res.data?.MediaContainer?.Directory || [];
 }
 
-/** Plex files most likely to be played next: On Deck first, then recently added. */
+/** Takes one item from each list in turn, so every list gets its first items in early. */
+export function interleave<T>(lists: T[][]): T[] {
+  const out: T[] = [];
+  for (let i = 0; lists.some((l) => i < l.length); i++) {
+    for (const l of lists) if (i < l.length) out.push(l[i]);
+  }
+  return out;
+}
+
+/** A viewer's On Deck, each episode followed by the one after it (autoplay). */
+async function viewerOnDeck(token: string): Promise<string[]> {
+  const deck = await plexGet("/library/onDeck?X-Plex-Container-Start=0&X-Plex-Container-Size=30", token);
+  const files: string[] = [];
+  for (const item of deck) {
+    files.push(...filesFromPlexItems([item], true));
+    if (item?.type === "episode" && item.parentRatingKey) {
+      const season = await plexGet(`/library/metadata/${item.parentRatingKey}/children`, token).catch(() => []);
+      const next = season.find((e: any) => Number(e.index) === Number(item.index) + 1);
+      if (next) files.push(...filesFromPlexItems([next]));
+    }
+  }
+  return files;
+}
+
+/**
+ * Plex files most likely to be played next: everyone's On Deck (owner, family
+ * profiles and shared friends, taken in turns), then each library's newest.
+ */
 export async function plexWarmCandidates(): Promise<string[]> {
+  const viewers = await getPlexViewers();
+  const decks = await Promise.allSettled(viewers.map((v) => viewerOnDeck(v.token)));
+  const deckLists = decks.map((d) => (d.status === "fulfilled" ? d.value : []));
+  const watching = deckLists.filter((d) => d.length).length;
+  if (watching) console.log(`[${new Date().toISOString()}][cache-warm] On Deck from ${watching} of ${viewers.length} Plex user(s)`);
+
   // Plex's global recently-added list groups TV into seasons, which have no
   // files, so ask each library for its newest movies and episodes instead
   const sections = await plexDirectories("/library/sections").catch(() => []);
-  const recent = sections
+  const recent = await Promise.allSettled(sections
     .filter((s: any) => s?.type === "movie" || s?.type === "show")
-    .map((s: any) => plexGet(`/library/sections/${s.key}/all?type=${s.type === "movie" ? 1 : 4}&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=40`));
-  const lists = await Promise.allSettled([
-    plexGet("/library/onDeck?X-Plex-Container-Start=0&X-Plex-Container-Size=60"),
-    ...recent,
-  ]);
-  const files: string[] = [];
-  lists.forEach((l, i) => {
-    if (l.status === "fulfilled") files.push(...filesFromPlexItems(l.value, i === 0));
-  });
-  return [...new Set(files)];
+    .map((s: any) => plexGet(`/library/sections/${s.key}/all?type=${s.type === "movie" ? 1 : 4}&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=40`)));
+  const recentLists = recent.map((r) => (r.status === "fulfilled" ? filesFromPlexItems(r.value) : []));
+  return [...new Set([...interleave(deckLists), ...interleave(recentLists)])];
 }
 
 /** Reads the start and end of a file so rclone caches them. */
@@ -171,7 +198,7 @@ export function cacheWarmEnabled(): boolean {
 /** Starts warming in the background (first pass after mounts settle). */
 export function startCacheWarmer(): void {
   if (!cacheWarmEnabled()) return;
-  console.log(`[${new Date().toISOString()}][cache-warm] warming Plex On Deck and recently added every ${Math.round(CACHE_WARM_INTERVAL_MS / 60000)} min`);
+  console.log(`[${new Date().toISOString()}][cache-warm] warming every Plex user's On Deck and the newest titles every ${Math.round(CACHE_WARM_INTERVAL_MS / 60000)} min`);
   setTimeout(() => void warmOnce(), 2 * 60 * 1000);
   setInterval(() => void warmOnce(), CACHE_WARM_INTERVAL_MS);
 }

@@ -847,7 +847,7 @@ export class AllDebridProvider implements DebridProvider {
   /**
    * Returns the local port the WebDAV bridge listens on for AllDebrid.
    *
-   * @returns The configured bridge port (default: 9117).
+   * @returns The configured bridge port (default: 9128).
    */
   getBridgePort(): number {
     return config.webdavBridgePortAD;

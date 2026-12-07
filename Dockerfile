@@ -67,6 +67,10 @@ COPY --from=build /app/dist ./dist
 # Fallback video served when a file cannot be fetched
 COPY assets ./assets
 
+# Watchtower pre-update hook: postpones updates while someone is watching
+COPY scripts/watchtower-pre-update.sh /app/scripts/watchtower-pre-update.sh
+RUN chmod +x /app/scripts/watchtower-pre-update.sh
+
 # Copy entrypoint script
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
