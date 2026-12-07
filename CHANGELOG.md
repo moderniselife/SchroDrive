@@ -5,15 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.14.1] - 2026-12-08
+*Status: steadier background work, faster starts for big files*
+
+### Added ✨
+- **Recovery checks every six hours** (`src/services/plexHeal.ts`), not only after restarts, while every debrid and WebDAV mount works; the Health page shows how many items Plex marks unavailable
+- **Doctor reports TorBox downloads stuck for days** (added over two days ago and never finished)
+- **The update guard says what Plex is scanning** ("Plex is busy: Scanning Shows, 34%")
+
+### Changed ⚡
+- **Warm-ups cache about 30 seconds of each title** (16–96 MB by bitrate) instead of a fixed 16 MB, which was under two seconds of a 4K remux, so high-bitrate titles don't stall right after starting
+- **The WebDAV refresher keeps up to four folders in flight** (`WEBDAV_REFRESH_CONCURRENCY`): one at a time, a source taking ~3 s per listing needed more than a day to sweep 40,000 folders
+- **Real-Debrid packs named like movies move to shows sooner**: the files of movie-named torrents nobody has opened are fetched in the background
+
+### Fixed 🐛
+- **Background pollers piled up**: the *arr bridge status and mount polls, the watchlist poller and the Seerr sync no longer start on top of a slow previous run
+- **Pre-warm could stall or use a lot of memory**: hung reads time out after 3 minutes, failed titles don't count against the cache budget, and listing the library keeps only what's needed
+
 ### Version [0.14.0] - 2026-12-08
 *Status: playback you can trust: every user warmed, self-healing library, safer API*
 
 ### Added ✨
-- **Warm-ups cache about 30 seconds of each title** (16–96 MB by bitrate) instead of a fixed 16 MB, which was under two seconds of a 4K remux, so high-bitrate titles don't stall right after starting while the next part is fetched
 - **Warm-up for every Plex user** (`src/integrations/plexUsers.ts`): On Deck for the owner, Plex Home profiles and shared friends, taken in turns, plus the episode after each one
 - **Self-checking playback** (`src/services/plexRepair.ts`): each warm-up pass test-reads random titles (`CACHE_SPOT_CHECKS`); a file that can't be read gets its folder rescanned by Plex, so it shows as unavailable or its replacement appears instead of failing on Play
 - **Plex hears about changes at once**: WebDAV folders are re-read in the background (`WEBDAV_REFRESH_PER_SEC`) and Plex rescans exactly the folders that changed; debrid torrents being added or removed do the same for that provider's folders
-- **`schrodrive doctor`** and `GET /api/doctor`: checks mounts, bridges, cache disk, rclone, WebDAV options, Plex (token, library folders, risky settings), every debrid account (key, premium, days left), TorBox downloads stuck for days, Real-Debrid archives, stacked mounts and the TMDB key, and says what to fix. Problems are logged a few minutes after start
+- **`schrodrive doctor`** and `GET /api/doctor`: checks mounts, bridges, cache disk, rclone, WebDAV options, Plex (token, library folders, risky settings), every debrid account (key, premium, days left) and the TMDB key, and says what to fix. Problems are logged a few minutes after start
 - **Every title starts fast, not just what's on deck** (`src/services/startWarmer.ts`, `CACHE_PREWARM`): in the background, SchroDrive caches the start and end of every movie and each show's first episode, newest first, so a title nobody has played starts from local disk instead of waiting 15–20 s on a slow WebDAV source. It pauses while anyone is watching or the cache disk runs low; progress survives restarts and files are re-read before rclone would expire them. Progress shows on the Health page
 - **Health page** in the web GUI, backed by `GET /api/playback`
 - **Playback settings in the web GUI** (Settings > Mounts > Playback): Plex, cache folder and size, warm-up, spot checks, recovery and refresh rate
@@ -22,7 +38,7 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 ### Fixed 🐛
 - **The warm-up could freeze SchroDrive and Plex** (`src/services/cacheWarmer.ts`): mapping Plex paths to the mount checked files synchronously. On a debrid mount rclone asks SchroDrive's own WebDAV bridge for the folder, and the bridge can't answer while the check holds the process, so everything stopped: the bridges, the API, and Plex, stuck reading the mounts, couldn't be killed. Checks are now asynchronous, and once a prefix is known paths are mapped without touching the mount. WebDAV mount health comes from the mount table instead of a listing
 - **Restarts marked the library unavailable**: SchroDrive now pauses Plex scans on shutdown, at startup and before remounts, and `/health` only reports healthy once the mounts are up (at most 150 s), so Plex doesn't start scanning empty folders after a reboot
-- **Recovery rescanned whole libraries** (`src/services/plexHeal.ts`): after an outage SchroDrive asked Plex to rescan every library, which takes hours on a big WebDAV library. It now reads which items Plex marks unavailable and rescans only their folders (3,130 unavailable anime episodes: 136 folder scans instead of four full libraries), and skips the scan entirely when nothing is unavailable. It also checks every six hours (only while every mount works), since Plex's own scheduled scans can still catch a mount mid-remount
+- **Recovery rescanned whole libraries** (`src/services/plexHeal.ts`): after an outage SchroDrive asked Plex to rescan every library, which takes hours on a big WebDAV library. It now reads which items Plex marks unavailable and rescans only their folders (3,130 unavailable anime episodes: 136 folder scans instead of four full libraries), and skips the scan entirely when nothing is unavailable
 - **Real-Debrid season packs served as one .rar** (`src/core/rdLinks.ts`): RD sometimes packs a whole torrent into a single archive. SchroDrive mapped that one link to the first episode (every read failed with "Content-Range … does not match expected size") and dropped the rest. Such torrents are now confirmed with RD, hidden instead of listed as broken, and reported by `schrodrive doctor`; a link that serves a different file than listed is refused instead of streamed
 - **Show packs without episode numbers in their name were filed as movies** (`src/core/mediaClassifier.ts`), where only the biggest file is listed: "American Dad! (2005)" showed 1 of 385 episodes. A torrent is now a show when two or more of its videos are numbered episodes. Real-Debrid listings carry no file names, so there the category is worked out once the files are known ("BoJack Horseman", "The Powerpuff Girls (1998)", 142 files) and stored for good
 - **Every watchlist grab rescanned all of Plex**, before the download even existed. With SchroDrive's mounts, the new folder is scanned when it appears instead
@@ -36,7 +52,7 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 - **Blacklist backup** kept removed entries, so a recovery would re-block them
 - **A damaged database stopped SchroDrive starting** (`src/core/db.ts`): it's now checked on open; a damaged file is moved aside and the newest daily backup (`DATA_DIR/backups`, last 7 kept) is restored, or SchroDrive starts with an empty one
 - **A stray error ended the process** and took every mount down; it's now logged and SchroDrive keeps running
-- **Overlapping background jobs**: organizer, Seerr poller, Seerr recovery and sync, watchlist poller, *arr bridge status and mount polls, and mount checks no longer start on top of a slow previous run
+- **Overlapping background jobs**: organizer, Seerr poller, Seerr recovery and mount checks no longer start on top of a slow previous run
 - **AllDebrid bridge port** clashed with Jackett (9117); it now defaults to 9128
 
 - **Doctor spots stacked mounts**: a config file bound into the `/data` volume next to the shared mount folder doubles on the host with every restart (16,384 copies on one server, until the container couldn't start). The doctor now flags it and the README explains the safe layout
@@ -46,7 +62,6 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 - `GET /api/config` returned every token and API key in plain text, and the API allowed every origin. Credentials are now masked, masked values are ignored on save, and cross-origin access is off unless `CORS_ORIGINS` allows it
 
 ### Changed ⚡
-- The WebDAV refresher keeps up to four folders in flight (`WEBDAV_REFRESH_CONCURRENCY`): one at a time, a source taking ~3 s per listing needed more than a day to sweep 40,000 folders
 - Pressing Play on a Real-Debrid file makes one API call instead of two: each file's link is stored with the file list, so the torrent isn't looked up again first (falls back to a fresh lookup if the stored link fails)
 - Per-request bridge log lines need `WEBDAV_BRIDGE_VERBOSE=true`; the compose file caps Docker's log at 150 MB
 - The Seerr poller no longer logs a line for every already-handled request

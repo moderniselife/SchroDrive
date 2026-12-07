@@ -34,6 +34,19 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.14.1',
+    date: '2026-12-08',
+    emoji: '🧘',
+    tagline: 'steadier background work, faster starts for big files',
+    changes: [
+      { category: 'Added', text: 'Recovery checks for unavailable items every six hours, and the Health page shows how many there are' },
+      { category: 'Added', text: 'Doctor reports TorBox downloads stuck for days' },
+      { category: 'Performance', text: 'Warm-ups cache about 30 seconds of each title, sized by bitrate, so 4K remuxes start smoothly' },
+      { category: 'Performance', text: 'The WebDAV refresher re-reads four folders at once' },
+      { category: 'Fixed', text: 'Background pollers no longer pile up behind a slow provider; pre-warm reads time out and use less memory' },
+    ],
+  },
+  {
     version: 'v0.14.0',
     date: '2026-12-08',
     emoji: '🍿',
