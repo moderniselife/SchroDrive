@@ -904,6 +904,7 @@ labels:
 | `CORS_ORIGINS` | — | Websites allowed to call the API from a browser (comma-separated, or `*`). Unset: none; the web GUI doesn't need it |
 | `WEBDAV_BRIDGE_VERBOSE` | `false` | Log every request the debrid bridges serve (a Plex scan makes hundreds a minute) |
 | `WEBDAV_REFRESH_PER_SEC` | `2` | External WebDAV mounts: folders re-read per second in the background so added, upgraded or removed files show up without a short (slow) directory cache. `0` turns it off |
+| `WEBDAV_REFRESH_CONCURRENCY` | `4` | Folders re-read at once (a slow source takes seconds per listing; the per-second pace still applies) |
 | `UPDATE_GUARD_MAX_HOLD_H` | `6` | Longest `/api/update-safe` (Watchtower hook) postpones an update while someone is watching or Plex is scanning |
 | `MOUNT_CACHE_DIR` | `DATA_DIR/rclone-cache` | Folder for cached file data, one subfolder per mount. A bigger disk keeps more titles starting instantly |
 | `MOUNT_VFS_CACHE_MAX_SIZE` | `50G` | VFS cache max size |

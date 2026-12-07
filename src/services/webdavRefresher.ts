@@ -37,13 +37,17 @@ type Readdir = (p: string) => Promise<fs.Dirent[]>;
 /** A listing as one comparable string. */
 const names = (entries: fs.Dirent[]) => entries.map((e) => e.name).sort().join("\n");
 
+/** Folders re-read at once: the source takes seconds per listing, so one at a time can't keep the pace. */
+export const REFRESH_CONCURRENCY = Number(process.env.WEBDAV_REFRESH_CONCURRENCY) || 4;
+
 /**
  * One full sweep: refresh a folder, then list it (now fresh, from cache) to
- * find its subfolders. Returns the number of folders refreshed.
+ * find its subfolders. Up to `concurrency` folders are in flight, but new ones
+ * start no faster than `perSec`. Returns the number of folders refreshed.
  */
 export async function sweepOnce(
   target: RefreshTarget,
-  opts: { perSec?: number; maxDepth?: number; readdir?: Readdir; wait?: (ms: number) => Promise<void>; shouldStop?: () => boolean } = {},
+  opts: { perSec?: number; maxDepth?: number; readdir?: Readdir; wait?: (ms: number) => Promise<void>; shouldStop?: () => boolean; concurrency?: number } = {},
 ): Promise<number> {
   const perSec = opts.perSec ?? REFRESH_PER_SEC;
   const maxDepth = opts.maxDepth ?? MAX_DEPTH;
@@ -51,11 +55,9 @@ export async function sweepOnce(
   const wait = opts.wait ?? sleep;
   const gap = perSec > 0 ? 1000 / perSec : 0;
   const queue: Array<{ rel: string; depth: number }> = [{ rel: "", depth: 0 }];
-  let refreshed = 0;
-  while (queue.length) {
-    if (opts.shouldStop?.()) break;
-    const { rel, depth } = queue.shift()!;
-    const started = Date.now();
+  let refreshed = 0, active = 0, nextStart = 0;
+
+  const one = async ({ rel, depth }: { rel: string; depth: number }) => {
     const dir = path.join(target.mountPath, rel);
     // The cached listing before the refresh, to tell whether anything changed
     const before = target.onChanged ? await readdir(dir).then(names, () => null) : null;
@@ -78,9 +80,28 @@ export async function sweepOnce(
     if (ok && before && after && before !== names(after)) {
       try { target.onChanged?.(rel); } catch { /* best effort */ }
     }
-    const spent = Date.now() - started;
-    if (gap > spent) await wait(gap - spent);
-  }
+  };
+
+  const worker = async () => {
+    for (;;) {
+      if (opts.shouldStop?.()) return;
+      const item = queue.shift();
+      if (!item) {
+        if (active === 0) return;
+        await new Promise((r) => setTimeout(r, 20)); // others may still add subfolders
+        continue;
+      }
+      if (gap) {
+        const now = Date.now();
+        const at = Math.max(now, nextStart);
+        nextStart = at + gap;
+        if (at > now) await wait(at - now);
+      }
+      active++;
+      try { await one(item); } finally { active--; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, opts.concurrency ?? REFRESH_CONCURRENCY) }, worker));
   return refreshed;
 }
 

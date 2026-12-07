@@ -45,6 +45,7 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 - `GET /api/config` returned every token and API key in plain text, and the API allowed every origin. Credentials are now masked, masked values are ignored on save, and cross-origin access is off unless `CORS_ORIGINS` allows it
 
 ### Changed ⚡
+- The WebDAV refresher keeps up to four folders in flight (`WEBDAV_REFRESH_CONCURRENCY`): one at a time, a source taking ~3 s per listing needed more than a day to sweep 40,000 folders
 - Pressing Play on a Real-Debrid file makes one API call instead of two: each file's link is stored with the file list, so the torrent isn't looked up again first (falls back to a fresh lookup if the stored link fails)
 - Per-request bridge log lines need `WEBDAV_BRIDGE_VERBOSE=true`; the compose file caps Docker's log at 150 MB
 - The Seerr poller no longer logs a line for every already-handled request
