@@ -958,13 +958,18 @@ export class TorBoxProvider implements DebridProvider {
             `→ calculated retry delay: ${retryAfterS}s`
           );
 
-          // Update the global throttle delay to match learned limit
-          const newDelayMs = Math.ceil((windowSeconds / limit) * 1000 * 1.2);
-          rateLimiter.setThrottleDelay(PROVIDER_NAME, newDelayMs);
-          console.log(
-            `[${new Date().toISOString()}][torbox] Updated throttle delay to ${newDelayMs}ms ` +
-            `(${limit} req/${unit})`
-          );
+          // Per-second and per-minute limits describe the API as a whole, so
+          // they set the general spacing. Per-hour limits belong to single
+          // endpoints (adding torrents: 60/hour); applying those to every
+          // request spaced listings and playback links a minute apart
+          if (unit !== 'hour') {
+            const newDelayMs = Math.ceil((windowSeconds / limit) * 1000 * 1.2);
+            rateLimiter.setThrottleDelay(PROVIDER_NAME, newDelayMs);
+            console.log(
+              `[${new Date().toISOString()}][torbox] Updated throttle delay to ${rateLimiter.getThrottleDelay(PROVIDER_NAME)}ms ` +
+              `(${limit} req/${unit})`
+            );
+          }
         }
 
         // Also check Retry-After header (standard HTTP)
