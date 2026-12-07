@@ -30,16 +30,16 @@ describe('start warmer', () => {
       files: async () => ['/p/a.mkv', '/p/b.mkv', '/p/c.mkv'],
       toLocal: (p) => '/mnt/sd/webdav/x' + p,
       warm: async (f) => { warmed.push(f); },
-      hasRoom: () => true, sleep: async () => {}, save: () => {}, progress,
+      hasRoom: () => true, streaming: async () => false, sleep: async () => {}, save: () => {}, progress,
       now: () => 1000 * DAY, scope: 'webdav', mountBase: '/mnt/sd',
     });
     expect(n).toBe(2);
     expect(warmed).toEqual(['/mnt/sd/webdav/x/p/a.mkv', '/mnt/sd/webdav/x/p/c.mkv']);
     // a later pass inside the refresh window does nothing
-    const again = await prewarmPass({ files: async () => ['/p/a.mkv', '/p/b.mkv', '/p/c.mkv'], toLocal: (p) => '/mnt/sd/webdav/x' + p, warm: async (f) => { warmed.push(f); }, hasRoom: () => true, sleep: async () => {}, save: () => {}, progress, now: () => 1000 * DAY + DAY, scope: 'webdav', mountBase: '/mnt/sd' });
+    const again = await prewarmPass({ files: async () => ['/p/a.mkv', '/p/b.mkv', '/p/c.mkv'], toLocal: (p) => '/mnt/sd/webdav/x' + p, warm: async (f) => { warmed.push(f); }, hasRoom: () => true, streaming: async () => false, sleep: async () => {}, save: () => {}, progress, now: () => 1000 * DAY + DAY, scope: 'webdav', mountBase: '/mnt/sd' });
     expect(again).toBe(0);
     // ...and re-reads after PREWARM_REFRESH_DAYS so rclone keeps them
-    const later = await prewarmPass({ files: async () => ['/p/a.mkv'], toLocal: (p) => '/mnt/sd/webdav/x' + p, warm: async () => {}, hasRoom: () => true, sleep: async () => {}, save: () => {}, progress, now: () => 1000 * DAY + (PREWARM_REFRESH_DAYS + 1) * DAY, scope: 'webdav', mountBase: '/mnt/sd' });
+    const later = await prewarmPass({ files: async () => ['/p/a.mkv'], toLocal: (p) => '/mnt/sd/webdav/x' + p, warm: async () => {}, hasRoom: () => true, streaming: async () => false, sleep: async () => {}, save: () => {}, progress, now: () => 1000 * DAY + (PREWARM_REFRESH_DAYS + 1) * DAY, scope: 'webdav', mountBase: '/mnt/sd' });
     expect(later).toBe(1);
     expect(Object.keys(progress.warmedAt)).toEqual(['/p/a.mkv']); // forgets titles Plex no longer has
   });
@@ -50,7 +50,7 @@ describe('start warmer', () => {
       files: async () => ['/p/a.mkv', '/p/bad.mkv', '/p/c.mkv'],
       toLocal: (p) => '/mnt/sd/webdav/x' + p,
       warm: async (f) => { if (f.endsWith('bad.mkv')) throw Object.assign(new Error('io'), { code: 'EIO' }); },
-      hasRoom: () => room-- > 0, sleep: async () => {}, save: () => {}, progress: { warmedAt: {} },
+      hasRoom: () => room-- > 0, streaming: async () => false, sleep: async () => {}, save: () => {}, progress: { warmedAt: {} },
       repair: async (f) => { repaired.push(f); return true; }, scope: 'webdav', mountBase: '/mnt/sd',
     });
     expect(n).toBe(1);
@@ -82,11 +82,24 @@ describe('start warmer cache budget', () => {
       files: async () => ['/a.mkv', '/b.mkv', '/c.mkv', '/d.mkv'],
       toLocal: (p) => '/mnt/sd/webdav/x' + p,
       warm: async (f) => { warmed.push(f); },
-      hasRoom: () => true, sleep: async () => {}, save: () => {},
+      hasRoom: () => true, streaming: async () => false, sleep: async () => {}, save: () => {},
       progress: { warmedAt: { '/a.mkv': Date.now() }, mountOf: { '/a.mkv': 'webdav/x' } }, scope: 'webdav', mountBase: '/mnt/sd',
       budget: () => 2, concurrency: 1,
     });
     expect(n).toBe(1); // /a already held, one more fits
     expect(warmed).toEqual(['/mnt/sd/webdav/x/b.mkv']);
+  });
+});
+
+describe('start warmer and playback', () => {
+  it('waits while someone is watching', async () => {
+    let watching = 2; const slept: number[] = []; let clock = 0;
+    const n = await prewarmPass({
+      files: async () => ['/a.mkv'], toLocal: (p) => '/mnt/sd/webdav/x' + p, warm: async () => {},
+      hasRoom: () => true, save: () => {}, progress: { warmedAt: {} }, scope: 'webdav', mountBase: '/mnt/sd',
+      streaming: async () => watching-- > 0, sleep: async (ms) => { slept.push(ms); clock += ms; }, now: () => 1e12 + clock,
+    });
+    expect(n).toBe(1);
+    expect(slept.filter((ms) => ms === 60_000).length).toBe(2);
   });
 });

@@ -11,7 +11,7 @@ interface Check { area: string; status: "ok" | "warn" | "fail"; summary: string;
 interface Repair { at: string; file: string; reason: string; rescanned: boolean }
 interface Playback {
   warm: { lastPassAt: string | null; warmed: number; checked: number; failed: number; repaired: number; viewersWithOnDeck: number }
-  prewarm?: { scope: string; total: number; done: number; failed: number; pausedForSpace: boolean; lastFile: string | null }
+  prewarm?: { scope: string; total: number; done: number; failed: number; pausedForSpace: boolean; pausedForPlayback?: boolean; lastFile: string | null }
   repairs: Repair[]
   update: { safe: boolean; reason: string }
 }
@@ -113,7 +113,7 @@ export default function HealthPage() {
               <div className="mt-4 space-y-1 text-sm">
                 <div className="flex justify-between"><span className="text-muted-foreground">Every title&apos;s start cached</span><span className="font-medium">{playback.prewarm.done.toLocaleString()} / {playback.prewarm.total.toLocaleString()}</span></div>
                 <div className="h-2 w-full overflow-hidden rounded bg-muted"><div className="h-full bg-primary" style={{ width: `${Math.min(100, (100 * playback.prewarm.done) / playback.prewarm.total)}%` }} /></div>
-                {playback.prewarm.pausedForSpace ? <p className="text-amber-600">Paused: the cache disk is nearly full</p> : null}
+                {playback.prewarm.pausedForSpace ? <p className="text-amber-600">Paused: the cache disk is nearly full</p> : playback.prewarm.pausedForPlayback ? <p className="text-muted-foreground">Paused while someone is watching</p> : null}
               </div>
             ) : null}
           </CardContent>

@@ -7,7 +7,8 @@
  * cache warmer only covers what's likely next (On Deck, newest); this works
  * through the rest of the library in the background, a few files at a time,
  * caching the start and end of every movie and the first episode of every
- * show (PREWARM_CONCURRENCY at a time, default 3). With those cached, Play starts from local disk and rclone fetches the
+ * show (PREWARM_CONCURRENCY at a time, default 2), pausing while anyone is
+ * watching. With those cached, Play starts from local disk and rclone fetches the
  * rest while the first minutes play.
  *
  * CACHE_PREWARM: "webdav" (default; external WebDAV mounts, the slow ones),
@@ -22,11 +23,12 @@ import axios from "axios";
 import { config } from "../core/config";
 import { plexPathToLocal, warmFile, isUnreadable } from "./cacheWarmer";
 import { repairPlexFile } from "./plexRepair";
+import { isAnyMediaServerStreaming } from "../integrations/plex";
 
 const PAGE_SIZE = 1000;
 export const PREWARM_PAUSE_MS = Number(process.env.PREWARM_PAUSE_MS) || 3000;
 /** Files warmed at once; each costs a couple of requests to the source. */
-export const PREWARM_CONCURRENCY = Number(process.env.PREWARM_CONCURRENCY) || 3;
+export const PREWARM_CONCURRENCY = Number(process.env.PREWARM_CONCURRENCY) || 2;
 export const PREWARM_REFRESH_DAYS = Number(process.env.PREWARM_REFRESH_DAYS) || 20;
 /** Stop when the cache disk has less free than this fraction, or 50 GB. */
 const MIN_FREE_FRACTION = 0.15;
@@ -170,8 +172,8 @@ function saveProgress(p: Progress): void {
   } catch { /* best effort */ }
 }
 
-export interface PrewarmStatus { scope: PrewarmScope; total: number; done: number; failed: number; pausedForSpace: boolean; lastFile: string | null; startedAt: string | null }
-const status: PrewarmStatus = { scope: "off", total: 0, done: 0, failed: 0, pausedForSpace: false, lastFile: null, startedAt: null };
+export interface PrewarmStatus { scope: PrewarmScope; total: number; done: number; failed: number; pausedForSpace: boolean; pausedForPlayback: boolean; lastFile: string | null; startedAt: string | null }
+const status: PrewarmStatus = { scope: "off", total: 0, done: 0, failed: 0, pausedForSpace: false, pausedForPlayback: false, lastFile: null, startedAt: null };
 
 export function getPrewarmStatus(): PrewarmStatus {
   return { ...status };
@@ -195,6 +197,7 @@ export async function prewarmPass(opts: {
   mountBase?: string;
   concurrency?: number;
   budget?: (mountKey: string) => number;
+  streaming?: () => Promise<boolean>;
 } = {}): Promise<number> {
   const scope = opts.scope ?? prewarmScope();
   const now = opts.now ?? Date.now;
@@ -206,6 +209,18 @@ export async function prewarmPass(opts: {
   const sleep = opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const repair = opts.repair ?? ((f: string, r: string) => repairPlexFile(f, r));
   const refreshMs = PREWARM_REFRESH_DAYS * 24 * 60 * 60 * 1000;
+  // Someone watching gets the bandwidth and disk: wait until they're done
+  const streaming = opts.streaming ?? (() => isAnyMediaServerStreaming().catch(() => false));
+  let streamCheckedAt = 0, streamingNow = false;
+  const waitWhileStreaming = async () => {
+    for (;;) {
+      if (now() - streamCheckedAt > 30_000) { streamingNow = await streaming(); streamCheckedAt = now(); }
+      if (!streamingNow) return;
+      status.pausedForPlayback = true;
+      await sleep(60_000);
+      streamCheckedAt = 0;
+    }
+  };
 
   const files = await (opts.files ?? plexStartingFiles)();
   status.scope = scope;
@@ -234,6 +249,8 @@ export async function prewarmPass(opts: {
         break;
       }
       status.pausedForSpace = false;
+      await waitWhileStreaming();
+      status.pausedForPlayback = false;
       const local = await toLocal(plexFile);
       if (!local || !inScope(local, scope, opts.mountBase)) continue;
       const key = mountKey(local, opts.mountBase);
