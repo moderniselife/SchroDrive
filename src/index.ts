@@ -4,6 +4,7 @@ import { searchIndexer, pickBestResult, getMagnet, getProviderName } from "./ind
 import { registry } from "./providers";
 import { mountVirtualDrive, unmountAll } from "./services/mount";
 import { scanDeadOnce, startDeadScanner } from "./services/deadScanner";
+import { startCacheWarmer } from "./services/cacheWarmer";
 import { organizeOnce, startOrganizerWatch } from "./services/organizer";
 import { startWatchlistPoller } from "./services/mediaServerWatchlist";
 import { startStremioAddonServer } from "./services/stremioAddon";
@@ -88,6 +89,7 @@ program
       await mountVirtualDrive().catch((err: any) => {
         console.error(`[${new Date().toISOString()}][serve] Virtual drive mount failed (non-fatal): ${err?.message}`);
       });
+      startCacheWarmer();
     }
     
     if (config.runDeadScannerWatch) {

@@ -36,9 +36,21 @@ ENV NODE_ENV=production
 # Install system dependencies
 # Note: oven/bun is Debian-based, not Alpine — use apt instead of apk
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    rclone fuse3 curl ca-certificates supervisor \
+    fuse3 curl ca-certificates supervisor unzip \
     && rm -rf /var/lib/apt/lists/* \
     && printf 'user_allow_other\n' >> /etc/fuse.conf || true
+
+# rclone from its official release, not Debian's package (v1.60, from 2022):
+# newer releases fix WebDAV and VFS cache bugs that hit mounts like ours.
+ARG RCLONE_VERSION=v1.76.0
+ARG TARGETARCH
+RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && case "$arch" in amd64|arm64|arm) ;; *) echo "unsupported arch $arch" && exit 1 ;; esac \
+    && curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/${RCLONE_VERSION}/rclone-${RCLONE_VERSION}-linux-${arch}.zip" \
+    && unzip -q /tmp/rclone.zip -d /tmp \
+    && install -m 0755 "/tmp/rclone-${RCLONE_VERSION}-linux-${arch}/rclone" /usr/bin/rclone \
+    && rm -rf /tmp/rclone.zip "/tmp/rclone-${RCLONE_VERSION}-linux-${arch}" \
+    && rclone version | head -n 1
 
 # Copy web GUI before the backend artifact so backend-only changes do not
 # invalidate the large web dependency/artifact layers below.

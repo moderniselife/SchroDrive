@@ -34,6 +34,19 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.13.0',
+    date: '2026-12-07',
+    emoji: '⚡',
+    tagline: 'faster, self-healing mounts',
+    changes: [
+      { category: 'Added', text: 'Cache warm-up: titles in Plex On Deck and the newest movies and episodes start instantly from the local cache' },
+      { category: 'Added', text: 'Plex is asked to rescan after a mount outage, so files it marked unavailable come back' },
+      { category: 'Added', text: 'MOUNT_CACHE_DIR to keep the file cache on a bigger disk' },
+      { category: 'Changed', text: 'Faster debrid reads, a persistent file cache and current rclone (v1.76)' },
+      { category: 'Fixed', text: 'Remounts keep their settings, and unavailable files no longer corrupt mount reads' },
+    ],
+  },
+  {
     version: 'v0.12.3',
     date: '2026-12-07',
     emoji: '🛟',
