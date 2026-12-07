@@ -18,6 +18,7 @@
 
 import { corsOrigins, maskConfigSecrets, dropMaskedSecrets } from "./core/secrets";
 import { getWarmStatus } from "./services/cacheWarmer";
+import { getPrewarmStatus } from "./services/startWarmer";
 import { recentRepairs } from "./services/plexRepair";
 import { runDoctor, formatDoctor } from "./services/doctor";
 import { checkUpdateSafety } from "./services/updateGuard";
@@ -91,7 +92,7 @@ export function startServer() {
 
   /** GET /api/playback — warm-up results and recently unreadable files. */
   app.get("/api/playback", async (_req, res) => {
-    res.json({ ok: true, warm: getWarmStatus(), repairs: recentRepairs(), update: await checkUpdateSafety() });
+    res.json({ ok: true, warm: getWarmStatus(), prewarm: getPrewarmStatus(), repairs: recentRepairs(), update: await checkUpdateSafety() });
   });
 
   app.get("/api/update-safe", async (_req, res) => {

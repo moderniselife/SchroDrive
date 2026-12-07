@@ -1,0 +1,66 @@
+import { describe, it, expect } from 'bun:test';
+import { startingFiles, prewarmPass, inScope, prewarmScope, cacheHasRoom, PREWARM_REFRESH_DAYS } from '../../../src/services/startWarmer';
+
+const movie = (file: string, addedAt = 1) => ({ addedAt, Media: [{ Part: [{ file }] }] });
+const ep = (show: string, s: number, e: number, file: string, addedAt = 1) => ({ grandparentRatingKey: show, parentIndex: s, index: e, addedAt, Media: [{ Part: [{ file }] }] });
+const DAY = 24 * 60 * 60 * 1000;
+
+describe('start warmer', () => {
+  it('picks every movie and each show\'s first regular episode, newest first', () => {
+    const files = startingFiles(
+      [movie('/m/old.mkv', 1), movie('/m/new.mkv', 9)],
+      [ep('A', 2, 1, '/a/s2e1.mkv', 5), ep('A', 1, 3, '/a/s1e3.mkv', 5), ep('A', 1, 2, '/a/s1e2.mkv', 5), ep('A', 0, 1, '/a/special.mkv', 5), ep('B', 1, 1, '/b/s1e1.mkv', 7)],
+    );
+    expect(files).toEqual(['/m/new.mkv', '/b/s1e1.mkv', '/a/s1e2.mkv', '/m/old.mkv']);
+  });
+
+  it('only touches WebDAV mounts by default', () => {
+    expect(prewarmScope(undefined)).toBe('webdav');
+    expect(prewarmScope('off')).toBe('off');
+    expect(prewarmScope('all')).toBe('all');
+    expect(inScope('/mnt/sd/webdav/971188/movies/x.mkv', 'webdav', '/mnt/sd')).toBe(true);
+    expect(inScope('/mnt/sd/rd/movies/x.mkv', 'webdav', '/mnt/sd')).toBe(false);
+    expect(inScope('/mnt/sd/rd/movies/x.mkv', 'all', '/mnt/sd')).toBe(true);
+  });
+
+  it('warms each file once, skips fresh ones, resumes from saved progress', async () => {
+    const warmed: string[] = [];
+    const progress = { warmedAt: { '/p/b.mkv': 1000 * DAY - DAY } as Record<string, number> };
+    const n = await prewarmPass({
+      files: async () => ['/p/a.mkv', '/p/b.mkv', '/p/c.mkv'],
+      toLocal: (p) => '/mnt/sd/webdav/x' + p,
+      warm: async (f) => { warmed.push(f); },
+      hasRoom: () => true, sleep: async () => {}, save: () => {}, progress,
+      now: () => 1000 * DAY, scope: 'webdav', mountBase: '/mnt/sd',
+    });
+    expect(n).toBe(2);
+    expect(warmed).toEqual(['/mnt/sd/webdav/x/p/a.mkv', '/mnt/sd/webdav/x/p/c.mkv']);
+    // a later pass inside the refresh window does nothing
+    const again = await prewarmPass({ files: async () => ['/p/a.mkv', '/p/b.mkv', '/p/c.mkv'], toLocal: (p) => '/mnt/sd/webdav/x' + p, warm: async (f) => { warmed.push(f); }, hasRoom: () => true, sleep: async () => {}, save: () => {}, progress, now: () => 1000 * DAY + DAY, scope: 'webdav', mountBase: '/mnt/sd' });
+    expect(again).toBe(0);
+    // ...and re-reads after PREWARM_REFRESH_DAYS so rclone keeps them
+    const later = await prewarmPass({ files: async () => ['/p/a.mkv'], toLocal: (p) => '/mnt/sd/webdav/x' + p, warm: async () => {}, hasRoom: () => true, sleep: async () => {}, save: () => {}, progress, now: () => 1000 * DAY + (PREWARM_REFRESH_DAYS + 1) * DAY, scope: 'webdav', mountBase: '/mnt/sd' });
+    expect(later).toBe(1);
+    expect(Object.keys(progress.warmedAt)).toEqual(['/p/a.mkv']); // forgets titles Plex no longer has
+  });
+
+  it('stops when the cache disk fills and sends unreadable files to Plex', async () => {
+    let room = 2; const repaired: string[] = [];
+    const n = await prewarmPass({
+      files: async () => ['/p/a.mkv', '/p/bad.mkv', '/p/c.mkv'],
+      toLocal: (p) => '/mnt/sd/webdav/x' + p,
+      warm: async (f) => { if (f.endsWith('bad.mkv')) throw Object.assign(new Error('io'), { code: 'EIO' }); },
+      hasRoom: () => room-- > 0, sleep: async () => {}, save: () => {}, progress: { warmedAt: {} },
+      repair: async (f) => { repaired.push(f); return true; }, scope: 'webdav', mountBase: '/mnt/sd',
+    });
+    expect(n).toBe(1);
+    expect(repaired).toEqual(['/p/bad.mkv']);
+  });
+
+  it('measures free space on the cache disk', () => {
+    expect(cacheHasRoom('/x', () => ({ bavail: 900, blocks: 1000, bsize: 1024 ** 3 }))).toBe(true);
+    expect(cacheHasRoom('/x', () => ({ bavail: 100, blocks: 1000, bsize: 1024 ** 3 }))).toBe(false);
+    expect(cacheHasRoom('/x', () => ({ bavail: 40, blocks: 50, bsize: 1024 ** 3 }))).toBe(false);
+    expect(cacheHasRoom('/x', () => { throw new Error('nope'); })).toBe(true);
+  });
+});

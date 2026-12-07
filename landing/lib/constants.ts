@@ -395,6 +395,7 @@ export const ENV_VARS: Record<string, EnvVarCategory> = {
       { name: 'PLEX_TOKEN', default: '', required: false, description: 'Plex token. Also enables the cache warm-up, recovery rescans and update holds.' },
       { name: 'PLEX_MOUNT_DIR', default: '', required: false, description: 'Where Plex sees SchröDrive\'s mount base, if not detected automatically.' },
       { name: 'CACHE_WARM_ENABLED', default: 'true', required: false, description: 'Pre-read what every Plex user is likely to play next (On Deck, next episode, newest titles) so it starts instantly.' },
+      { name: 'CACHE_PREWARM', default: 'webdav', required: false, description: 'Cache the start of every movie and each show\'s first episode in the background so any title starts instantly. webdav, all or off.' },
       { name: 'CACHE_SPOT_CHECKS', default: '5', required: false, description: 'Random titles per library test-read each warm-up pass; unreadable files get their folder rescanned by Plex.' },
       { name: 'PLEX_REFRESH_ON_MOUNT', default: 'true', required: false, description: 'Ask Plex to rescan once all mounts are healthy after startup or an outage.' },
       { name: 'JELLYFIN_URL', default: '', required: false, description: 'URL for Jellyfin.' },

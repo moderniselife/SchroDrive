@@ -896,6 +896,8 @@ labels:
 | `MOUNT_VFS_READ_CHUNK_SIZE` | `32M` | VFS read chunk size |
 | `MOUNT_VFS_READ_CHUNK_SIZE_LIMIT` | `off` | VFS read chunk size limit |
 | `MOUNT_VFS_CACHE_MAX_AGE` | `720h` | VFS cache max age |
+| `CACHE_PREWARM` | `webdav` | Caches the start of every movie and each show's first episode in the background, newest first, so a title nobody has played yet still starts in under a second instead of 15–20 s on a slow WebDAV source. `all` includes debrid sources (uses their API), `off` turns it off. Needs `MOUNT_VFS_CACHE_MODE=full`; pauses when the cache disk drops below 15% free. Roughly 36 MB per title |
+| `PREWARM_CONCURRENCY` | `3` | Files pre-warmed at once |
 | `CACHE_SPOT_CHECKS` | `5` | Random titles per library the warm-up test-reads each pass; a file that can't be read gets its folder rescanned by Plex so it shows as unavailable (or its replacement appears) instead of failing on Play. `0` turns it off |
 | `CACHE_WARM_ENABLED` | `true` | Pre-read the start and end of what Plex shows in On Deck and Recently Added, so those titles start instantly (needs `PLEX_URL`, `PLEX_TOKEN` and a VFS cache) |
 | `PLEX_REFRESH_ON_MOUNT` | `true` | Ask Plex to rescan once all mounts are healthy after startup or an outage, so files it marked unavailable come back |

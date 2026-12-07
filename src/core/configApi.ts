@@ -103,6 +103,7 @@ export const CONFIG_SCHEMA = {
   PLEX_URL: { type: "string", default: "", category: "mounts", label: "Plex URL" },
   PLEX_TOKEN: { type: "password", default: "", category: "mounts", label: "Plex Token" },
   CACHE_WARM_ENABLED: { type: "boolean", default: "true", category: "mounts", label: "Warm Up What's Next" },
+  CACHE_PREWARM: { type: "select", default: "webdav", options: ["webdav", "all", "off"], category: "mounts", label: "Pre-warm Every Title's Start" },
   CACHE_SPOT_CHECKS: { type: "number", default: "5", category: "mounts", label: "Spot Checks per Library" },
   PLEX_REFRESH_ON_MOUNT: { type: "boolean", default: "true", category: "mounts", label: "Rescan Plex After Outages" },
   WEBDAV_REFRESH_PER_SEC: { type: "number", default: "2", category: "mounts", label: "WebDAV Folder Refresh per Second" },

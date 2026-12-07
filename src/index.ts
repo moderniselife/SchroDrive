@@ -7,6 +7,7 @@ import { registry } from "./providers";
 import { mountVirtualDrive, unmountAll } from "./services/mount";
 import { scanDeadOnce, startDeadScanner } from "./services/deadScanner";
 import { startCacheWarmer } from "./services/cacheWarmer";
+import { startStartWarmer } from "./services/startWarmer";
 import { organizeOnce, startOrganizerWatch } from "./services/organizer";
 import { startWatchlistPoller } from "./services/mediaServerWatchlist";
 import { startStremioAddonServer } from "./services/stremioAddon";
@@ -111,6 +112,7 @@ program
         console.error(`[${new Date().toISOString()}][serve] Virtual drive mount failed (non-fatal): ${err?.message}`);
       });
       startCacheWarmer();
+      startStartWarmer();
       scheduleStartupDoctor();
     }
     
