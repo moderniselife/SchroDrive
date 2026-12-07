@@ -1084,6 +1084,8 @@ export class WebDAVBridge {
    * directory cache straight away instead of waiting for it to expire.
    */
   onListingChanged: (() => void) | null = null;
+  /** Categories worked out from a torrent's files (see categoryOf). */
+  private categoryMemo: Map<string, MediaCategory> = new Map();
 
   /** Per-torrent consecutive failure counter for dead torrent detection. */
   private torrentFailures: Map<string, number> = new Map();
@@ -1563,10 +1565,42 @@ export class WebDAVBridge {
    */
   private filterDirectoriesByView(dirs: VirtualDirectory[], view: MediaView): VirtualDirectory[] {
     if (view === '__all__') return dirs;
-    return dirs.filter((d) => {
-      const fileNames = d.files?.map((f) => f.name);
-      return classifyTorrent(d.originalName || d.name, fileNames) === view;
-    });
+    return dirs.filter((d) => this.categoryOf(d) === view);
+  }
+
+  /**
+   * A torrent's category. Real-Debrid listings carry no file names, so a pack
+   * named just "BoJack Horseman" looks like a movie (and the movies view shows
+   * only its biggest file). Once its files are known, the category from them
+   * is stored for good, so it never flips back after a restart or cache expiry,
+   * and the mount is told to re-read so the pack moves to shows straight away.
+   */
+  private categoryOf(d: VirtualDirectory): MediaCategory {
+    const name = d.originalName || d.name;
+    if (d.files && d.files.length > 0) return classifyTorrent(name, d.files.map((f) => f.name));
+    const byName = classifyTorrent(name);
+    if (byName !== 'movies') return byName;
+    const memo = this.categoryMemo.get(d.id);
+    if (memo) return memo;
+    const stickyKey = `category:${this.provider}:${d.id}`;
+    let category = getCacheEntry(stickyKey) as MediaCategory | null;
+    if (!category) {
+      let files = this.cache.getTorrentInfo(d.id);
+      if (!files) {
+        const stored = getCacheEntry(`files:${this.provider}:${d.id}`);
+        if (stored) try { files = JSON.parse(stored); } catch { /* ignore */ }
+      }
+      if (!files || files.length === 0) return byName;
+      category = classifyTorrent(name, files.map((f) => f.name));
+      setCacheEntry(stickyKey, category, Date.now() + 10 * 365 * 24 * 60 * 60 * 1000);
+      if (category !== byName) {
+        logWarn(this.provider, `"${d.name}" is a ${category} pack by its files, not a movie; moving it to /${category}`);
+        this.listingChangedAt = Date.now();
+        try { this.onListingChanged?.(); } catch { /* best effort */ }
+      }
+    }
+    this.categoryMemo.set(d.id, category);
+    return category;
   }
 
   /**
