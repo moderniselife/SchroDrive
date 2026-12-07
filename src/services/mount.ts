@@ -29,6 +29,7 @@ import type { BridgeStatus } from "./webdavBridge";
 import { waitForBridgeReady } from "./cloudLinks/bridge";
 import { sleep, nonOverlapping } from "../core/utils";
 import { requestPlexHeal, checkPlexLibrarySettings } from "./plexHeal";
+import { startWebdavRefresher, type RefreshTarget } from "./webdavRefresher";
 
 // ===========================================================================
 // Module-level State
@@ -64,9 +65,12 @@ function rcloneRcCredentials(providerName: string): RcloneRcCredentials {
 }
 
 function rcloneRcArgs(providerName: string): string[] {
-  const port = providerRcloneRcPort(providerName);
+  return rcloneRcArgsFor(providerName, providerRcloneRcPort(providerName));
+}
+
+function rcloneRcArgsFor(name: string, port: number): string[] {
   if (port <= 0) return [];
-  const credentials = rcloneRcCredentials(providerName);
+  const credentials = rcloneRcCredentials(name);
   return [
     "--rc",
     `--rc-addr=127.0.0.1:${port}`,
@@ -99,6 +103,20 @@ function spawnProviderMount(args: string[]) {
     foregroundMounts.set(args[2], child); // args: mount <remote> <path> ...
   }
   return child;
+}
+
+/** Asks a mount's rclone (by RC name and port) to re-read one folder. */
+async function rcloneVfsRefresh(name: string, port: number, fsName: string, dir: string): Promise<boolean> {
+  const { username, password } = rcloneRcCredentials(name);
+  const body: Record<string, string> = { fs: fsName, recursive: "false" };
+  if (dir) body.dir = dir;
+  const res = await fetch(`http://127.0.0.1:${port}/vfs/refresh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}` },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(120000),
+  });
+  return res.ok;
 }
 
 /** Returns the authenticated local RC endpoint for provider-scoped refreshes. */
@@ -995,6 +1013,7 @@ export function debridMountFlags(remote: string): string[] {
 }
 
 export async function mountVirtualDrive(): Promise<void> {
+  const refreshTargets: RefreshTarget[] = [];
   // -----------------------------------------------------------------------
   // Phase 0: Force cleanup of all FUSE mounts to clear stale resources and unblock old daemons
   // -----------------------------------------------------------------------
@@ -1466,7 +1485,10 @@ export async function mountVirtualDrive(): Promise<void> {
       const webdavBase = path.join(base, 'webdav');
       ensureDir(webdavBase);
 
+      let webdavIndex = 0;
       for (const entry of webdavEntries) {
+        const rcName = `webdav-${entry.name.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase()}`;
+        const rcPort = config.mountRcloneRcPort > 0 ? config.mountRcloneRcPort + 40 + webdavIndex++ : 0;
         const mountName = entry.name.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
         const mountPath = path.join(webdavBase, mountName);
         ensureDir(mountPath, { cleanupOnStale: true });
@@ -1527,9 +1549,12 @@ export async function mountVirtualDrive(): Promise<void> {
           merged['cache-dir'] = rcloneCacheDir(`webdav-${mountName}`);
         }
 
+        // With remote control on, the background refresher can re-read folders.
+        // rclone can't combine --rc with --daemon, so it then runs detached
+        const rcArgs = rcPort > 0 ? rcloneRcArgsFor(rcName, rcPort) : [];
         const wdArgs: string[] = [
           'mount', `webdav-${mountName}:`, mountPath,
-          '--daemon',
+          ...(rcArgs.length ? rcArgs : ['--daemon']),
           '--allow-non-empty',
           `--config=${wdConfigPath}`,
           `--log-file=${path.join(tmpDir, `rclone-webdav-${mountName}.log`)}`,
@@ -1563,8 +1588,17 @@ export async function mountVirtualDrive(): Promise<void> {
           continue;
         }
 
-        console.log(`[${new Date().toISOString()}][mount] rclone mount webdav-${mountName}: ${mountPath} ${wdArgs.slice(3).join(' ')}`);
-        spawn(config.rclonePath, wdArgs, { stdio: 'inherit' });
+        console.log(`[${new Date().toISOString()}][mount] rclone mount webdav-${mountName}: ${mountPath} ${displayRcloneArgs(wdArgs.slice(3))}`);
+        if (rcArgs.length) {
+          spawnProviderMount(wdArgs);
+          refreshTargets.push({
+            name: entry.name,
+            mountPath,
+            refreshDir: (rel) => rcloneVfsRefresh(rcName, rcPort, `webdav-${mountName}:`, rel),
+          });
+        } else {
+          spawn(config.rclonePath, wdArgs, { stdio: 'inherit' });
+        }
 
         await sleep(3000);
         if (isMountpointByDevice(mountPath)) {
@@ -1577,6 +1611,7 @@ export async function mountVirtualDrive(): Promise<void> {
   }
 
   console.log(`[${new Date().toISOString()}][mount] All mounts initiated at ${base}`);
+  startWebdavRefresher(refreshTargets);
 
   // Start the mount health monitor to detect and recover from IO errors
   startMountHealthMonitor(mounts, cfg, base);
