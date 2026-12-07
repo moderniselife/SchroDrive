@@ -839,6 +839,15 @@ All configuration is done via environment variables. Below is the complete refer
 | `PLEX_TOKEN` | — | Plex authentication token |
 | `PLEX_MOUNT_DIR` | — | Path where Plex sees the mounted content |
 
+**Recommended Plex settings** (Settings → Library): turn off **Update my library automatically**. Network mounts never report changes, so Plex only reacts when a mount disappears (SchroDrive restarting, a reboot) and marks every file it can't see as unavailable. Keep **Scan my library periodically** on; SchroDrive also asks Plex to rescan after adding titles and after a mount outage. Leave **Empty trash automatically after every scan** off, so a brief outage can never remove titles.
+
+**Watchtower:** to stop updates restarting SchroDrive while someone is watching or Plex is scanning, run Watchtower with `--enable-lifecycle-hooks` and add this label to the `schrodrive` service:
+
+```yaml
+labels:
+  - com.centurylinklabs.watchtower.lifecycle.pre-update=/app/scripts/watchtower-pre-update.sh
+```
+
 #### Jellyfin
 
 | Variable | Default | Description |

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { WebDAVBridge, isRangeOrMountRead } from '../../../src/services/webdavBridge';
 import { debridMountFlags, rcloneCacheDir } from '../../../src/services/mount';
-import { requestPlexHeal, resetPlexHeal, PLEX_HEAL_MIN_INTERVAL_MS } from '../../../src/services/plexHeal';
+import { requestPlexHeal, resetPlexHeal, PLEX_HEAL_MIN_INTERVAL_MS, plexAutoUpdateWarning } from '../../../src/services/plexHeal';
 import { config } from '../../../src/core/config';
 
 const saved = { ...config };
@@ -90,5 +90,13 @@ describe('Plex recovery scan', () => {
   test('does nothing without Plex configured', async () => {
     Object.assign(config, { plexUrl: '', plexToken: '' });
     expect(await requestPlexHeal('startup', Date.now(), async () => {})).toBe(false);
+  });
+});
+
+describe('Plex library settings', () => {
+  test('warn when Plex scans on folder changes', () => {
+    expect(plexAutoUpdateWarning([{ id: 'FSEventLibraryUpdatesEnabled', value: true }])).toContain('Update my library automatically');
+    expect(plexAutoUpdateWarning([{ id: 'FSEventLibraryUpdatesEnabled', value: false }])).toBeNull();
+    expect(plexAutoUpdateWarning([])).toBeNull();
   });
 });

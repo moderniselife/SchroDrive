@@ -28,7 +28,7 @@ import { WebDAVBridge } from "./webdavBridge";
 import type { BridgeStatus } from "./webdavBridge";
 import { waitForBridgeReady } from "./cloudLinks/bridge";
 import { sleep } from "../core/utils";
-import { requestPlexHeal } from "./plexHeal";
+import { requestPlexHeal, checkPlexLibrarySettings } from "./plexHeal";
 
 // ===========================================================================
 // Module-level State
@@ -1684,6 +1684,7 @@ function startMountHealthMonitor(
   }
 
   console.log(`[${new Date().toISOString()}][mount-health] started monitoring ${mounts.length} mount(s)`);
+  void checkPlexLibrarySettings();
 
   // Plex may have scanned while mounts were missing (startup, outage), so ask
   // it to rescan once everything is reachable again. Only then: a scan while a
