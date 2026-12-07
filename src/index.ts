@@ -1,11 +1,12 @@
 import { scheduleStartupDoctor } from "./services/doctor";
+import { schedulePeriodicHeal } from "./services/plexHeal";
 import { scheduleDatabaseBackups } from "./core/db";
 import { cancelPlexScans } from "./integrations/plex";
 import { Command } from "commander";
 import { startServer } from "./server";
 import { searchIndexer, pickBestResult, getMagnet, getProviderName } from "./indexers/index";
 import { registry } from "./providers";
-import { mountVirtualDrive, unmountAll } from "./services/mount";
+import { mountVirtualDrive, unmountAll, getConfiguredMountReadiness, getExternalWebdavStatus } from "./services/mount";
 import { scanDeadOnce, startDeadScanner } from "./services/deadScanner";
 import { startCacheWarmer } from "./services/cacheWarmer";
 import { startStartWarmer } from "./services/startWarmer";
@@ -116,6 +117,7 @@ program
       startStartWarmer();
       scheduleStartupDoctor();
       scheduleDatabaseBackups();
+      schedulePeriodicHeal(async () => (await getConfiguredMountReadiness()).every((r) => r.ready) && getExternalWebdavStatus().every((w) => w.healthy));
     }
     
     if (config.runDeadScannerWatch) {

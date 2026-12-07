@@ -159,6 +159,20 @@ export async function checkPlexLibrarySettings(): Promise<void> {
   }
 }
 
+/**
+ * Checks every few hours too: Plex's own scheduled scans can still catch a
+ * mount mid-remount. Only runs when every mount is working, since a rescan
+ * of a missing mount would mark more files unavailable, not fewer.
+ */
+export function schedulePeriodicHeal(mountsHealthy: () => Promise<boolean>, everyMs = 6 * 60 * 60 * 1000): void {
+  if (!plexHealEnabled()) return;
+  setInterval(async () => {
+    try {
+      if (await mountsHealthy()) await requestPlexHeal("periodic check");
+    } catch { /* next time */ }
+  }, everyMs);
+}
+
 /** Test hook. */
 export function resetPlexHeal(): void {
   lastHealAt = 0;
