@@ -55,7 +55,7 @@ export function getDb(): Database {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  db = new Database(dbPath, { create: true });
+  db = openDatabaseSafely(dbPath);
 
   // WAL mode provides better concurrent read performance
   db.exec('PRAGMA journal_mode = WAL');
@@ -67,6 +67,87 @@ export function getDb(): Database {
 
   console.log(`[${new Date().toISOString()}][db] SQLite database initialised at ${dbPath}`);
   return db;
+}
+
+/** Where daily copies of the database are kept. */
+export function backupDir(dbPath = config.dbPath): string {
+  return path.join(path.dirname(dbPath), "backups");
+}
+
+function newestBackup(dbPath: string): string | null {
+  const dir = backupDir(dbPath);
+  try {
+    const files = fs.readdirSync(dir).filter((f) => /^schrodrive-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort();
+    return files.length ? path.join(dir, files[files.length - 1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Opens the database, and if it is damaged (a power cut mid-write, a full
+ * disk) moves it aside and restores the newest daily backup, or starts empty.
+ * A damaged database used to stop SchroDrive starting at all.
+ */
+export function openDatabaseSafely(dbPath: string): Database {
+  const tryOpen = (): Database | null => {
+    let d: Database | null = null;
+    try {
+      d = new Database(dbPath, { create: true });
+      const row = d.query("PRAGMA quick_check").get() as Record<string, string> | null;
+      const result = row ? Object.values(row)[0] : "ok";
+      if (result !== "ok") throw new Error(String(result));
+      return d;
+    } catch (err: any) {
+      try { d?.close(); } catch { /* ignore */ }
+      console.error(`[${new Date().toISOString()}][db] ${dbPath} is damaged: ${err?.message || String(err)}`);
+      return null;
+    }
+  };
+  const first = tryOpen();
+  if (first) return first;
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  for (const suffix of ["", "-wal", "-shm"]) {
+    if (fs.existsSync(dbPath + suffix)) fs.renameSync(dbPath + suffix, `${dbPath}.corrupt-${stamp}${suffix}`);
+  }
+  const backup = newestBackup(dbPath);
+  if (backup) {
+    fs.copyFileSync(backup, dbPath);
+    console.error(`[${new Date().toISOString()}][db] restored ${path.basename(backup)}; the damaged copy is kept as ${path.basename(dbPath)}.corrupt-${stamp}`);
+  } else {
+    console.error(`[${new Date().toISOString()}][db] no backup to restore; starting with an empty database (the damaged copy is kept as ${path.basename(dbPath)}.corrupt-${stamp})`);
+  }
+  return tryOpen() ?? new Database(dbPath, { create: true });
+}
+
+/**
+ * Writes today's copy of the database (once a day) and keeps the newest
+ * `keep`. Returns the new backup's path, or null if today's already exists.
+ */
+export function backupDatabase(database: Database = getDb(), dbPath = config.dbPath, now = new Date(), keep = 7): string | null {
+  const dir = backupDir(dbPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `schrodrive-${now.toISOString().slice(0, 10)}.db`);
+  if (fs.existsSync(file)) return null;
+  database.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+  const all = fs.readdirSync(dir).filter((f) => /^schrodrive-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort();
+  for (const old of all.slice(0, Math.max(0, all.length - keep))) fs.rmSync(path.join(dir, old), { force: true });
+  return file;
+}
+
+/** Backs the database up now and then daily. */
+export function scheduleDatabaseBackups(): void {
+  const run = () => {
+    try {
+      const file = backupDatabase();
+      if (file) console.log(`[${new Date().toISOString()}][db] daily backup written: ${path.basename(file)}`);
+    } catch (err: any) {
+      console.warn(`[${new Date().toISOString()}][db] backup failed: ${err?.message || String(err)}`);
+    }
+  };
+  setTimeout(run, 10 * 60 * 1000);
+  setInterval(run, 6 * 60 * 60 * 1000);
 }
 
 /**

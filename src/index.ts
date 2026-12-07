@@ -1,4 +1,5 @@
 import { scheduleStartupDoctor } from "./services/doctor";
+import { scheduleDatabaseBackups } from "./core/db";
 import { cancelPlexScans } from "./integrations/plex";
 import { Command } from "commander";
 import { startServer } from "./server";
@@ -114,6 +115,7 @@ program
       startCacheWarmer();
       startStartWarmer();
       scheduleStartupDoctor();
+      scheduleDatabaseBackups();
     }
     
     if (config.runDeadScannerWatch) {

@@ -32,6 +32,7 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 - **Organizer looked up every file online on every pass**: lookups are cached (30 days), a rejected TMDB key falls back to TVMaze/iTunes after one request, and the silent 10,000-file cap is now `ORG_MAX_FILES` (100,000)
 - **Database growth**: the organizer added an identical audit row for every unresolved file each pass (1.85 million rows / 624 MB on one server). Repeats are removed once at startup
 - **Blacklist backup** kept removed entries, so a recovery would re-block them
+- **A damaged database stopped SchroDrive starting** (`src/core/db.ts`): it's now checked on open; a damaged file is moved aside and the newest daily backup (`DATA_DIR/backups`, last 7 kept) is restored, or SchroDrive starts with an empty one
 - **A stray error ended the process** and took every mount down; it's now logged and SchroDrive keeps running
 - **Overlapping background jobs**: organizer, Seerr poller, Seerr recovery and mount checks no longer start on top of a slow previous run
 - **AllDebrid bridge port** clashed with Jackett (9117); it now defaults to 9128
