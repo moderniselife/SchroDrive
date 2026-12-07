@@ -613,6 +613,19 @@ graph TD
 
 ---
 
+
+## Checking your setup
+
+```bash
+docker exec schrodrive bun dist/index.js doctor
+```
+
+`doctor` checks every mount and bridge, the cache disk, rclone, your WebDAV
+options, Plex (reachable, token, library folders, risky settings), each debrid
+account (key valid, premium, days left) and the TMDB key, and says what to do
+about anything wrong. The same report is at `GET /api/doctor` (`?format=text`
+for plain text), and SchroDrive logs any problems a few minutes after start.
+
 ## ⚙️ Configuration
 
 All configuration is done via environment variables. Below is the complete reference.

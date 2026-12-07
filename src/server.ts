@@ -16,6 +16,7 @@
  * @module server
  */
 
+import { runDoctor, formatDoctor } from "./services/doctor";
 import { checkUpdateSafety } from "./services/updateGuard";
 import express from "express";
 import cors from "cors";
@@ -69,6 +70,13 @@ export function startServer() {
    * GET /api/update-safe — 200 when restarting now interrupts nobody, 409
    * while someone is watching or Plex is scanning (see updateGuard.ts).
    */
+  /** GET /api/doctor — checks the whole setup (?format=text for a readable report). */
+  app.get("/api/doctor", async (req, res) => {
+    const checks = await runDoctor();
+    if (req.query.format === "text") return res.type("text/plain").send(formatDoctor(checks) + "\n");
+    res.json({ ok: !checks.some((c) => c.status === "fail"), checks });
+  });
+
   app.get("/api/update-safe", async (_req, res) => {
     const result = await checkUpdateSafety();
     res.status(result.safe ? 200 : 409).json(result);

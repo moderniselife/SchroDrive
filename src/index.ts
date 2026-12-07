@@ -1,3 +1,4 @@
+import { scheduleStartupDoctor } from "./services/doctor";
 import { cancelPlexScans } from "./integrations/plex";
 import { Command } from "commander";
 import { startServer } from "./server";
@@ -110,6 +111,7 @@ program
         console.error(`[${new Date().toISOString()}][serve] Virtual drive mount failed (non-fatal): ${err?.message}`);
       });
       startCacheWarmer();
+      scheduleStartupDoctor();
     }
     
     if (config.runDeadScannerWatch) {
@@ -161,6 +163,24 @@ program
         });
       });
     }
+  });
+
+program
+  .command("doctor")
+  .description("Check the whole setup and explain anything that's wrong")
+  .action(async () => {
+    // The running server knows its mounts and bridges; ask it first
+    try {
+      const res = await fetch(`http://127.0.0.1:${config.port}/api/doctor?format=text`, { signal: AbortSignal.timeout(60000) });
+      if (res.ok) {
+        process.stdout.write(await res.text());
+        process.exit(0);
+      }
+    } catch { /* not running: check what can be checked from here */ }
+    const { runDoctor, formatDoctor } = await import("./services/doctor");
+    console.log("(SchroDrive isn't running here, so mounts and bridges aren't checked)\n");
+    console.log(formatDoctor(await runDoctor()));
+    process.exit(0);
   });
 
 program
