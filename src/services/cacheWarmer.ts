@@ -4,7 +4,8 @@
  * Remote files take seconds per request to start (a slow WebDAV server or a
  * debrid CDN), but once rclone's VFS cache holds a file's start and end,
  * playback starts from local disk. This asks Plex what is likely to be played
- * next (Continue Watching / On Deck, then recently added) and reads the start
+ * next (Continue Watching / On Deck, then each library's newest movies and
+ * episodes) and reads the start
  * and end of each file through the mount, so the cache is ready before Play.
  *
  * Needs PLEX_URL and PLEX_TOKEN and a VFS cache mode other than "off".
@@ -55,12 +56,18 @@ export function plexPathToLocal(
   return null;
 }
 
-/** File paths of a Plex metadata list, in order (each item's first version only). */
-export function filesFromPlexItems(items: any[]): string[] {
+/**
+ * File paths of a Plex metadata list, in order. Plex picks which version to
+ * play, so allVersions warms each of them (used for On Deck, which is short).
+ */
+export function filesFromPlexItems(items: any[], allVersions = false): string[] {
   const out: string[] = [];
   for (const item of items || []) {
-    const file = item?.Media?.[0]?.Part?.[0]?.file;
-    if (typeof file === "string" && file) out.push(file);
+    const media = allVersions ? item?.Media || [] : (item?.Media || []).slice(0, 1);
+    for (const m of media) {
+      const file = m?.Part?.[0]?.file;
+      if (typeof file === "string" && file) out.push(file);
+    }
   }
   return out;
 }
@@ -73,14 +80,30 @@ async function plexGet(pathAndQuery: string): Promise<any[]> {
   return res.data?.MediaContainer?.Metadata || [];
 }
 
+async function plexDirectories(pathAndQuery: string): Promise<any[]> {
+  const res = await axios.get(`${config.plexUrl.replace(/\/$/, "")}${pathAndQuery}`, {
+    headers: { "X-Plex-Token": config.plexToken, Accept: "application/json" },
+    timeout: 20000,
+  });
+  return res.data?.MediaContainer?.Directory || [];
+}
+
 /** Plex files most likely to be played next: On Deck first, then recently added. */
 export async function plexWarmCandidates(): Promise<string[]> {
+  // Plex's global recently-added list groups TV into seasons, which have no
+  // files, so ask each library for its newest movies and episodes instead
+  const sections = await plexDirectories("/library/sections").catch(() => []);
+  const recent = sections
+    .filter((s: any) => s?.type === "movie" || s?.type === "show")
+    .map((s: any) => plexGet(`/library/sections/${s.key}/all?type=${s.type === "movie" ? 1 : 4}&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=40`));
   const lists = await Promise.allSettled([
     plexGet("/library/onDeck?X-Plex-Container-Start=0&X-Plex-Container-Size=60"),
-    plexGet("/library/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=120"),
+    ...recent,
   ]);
   const files: string[] = [];
-  for (const l of lists) if (l.status === "fulfilled") files.push(...filesFromPlexItems(l.value));
+  lists.forEach((l, i) => {
+    if (l.status === "fulfilled") files.push(...filesFromPlexItems(l.value, i === 0));
+  });
   return [...new Set(files)];
 }
 

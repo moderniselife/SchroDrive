@@ -24,11 +24,13 @@ describe('Plex paths', () => {
     expect(plexPathToLocal('/media/movies/Local.mkv', '/mnt/schrodrive', '', exists)).toBeNull();
   });
 
-  test('take the first version of each Plex item', () => {
+  test('take the first version of each item, or every version for On Deck', () => {
     expect(filesFromPlexItems([
       { Media: [{ Part: [{ file: '/a.mkv' }] }, { Part: [{ file: '/b.mkv' }] }] },
       { title: 'no media' },
     ])).toEqual(['/a.mkv']);
+    expect(filesFromPlexItems([{ Media: [{ Part: [{ file: '/a.mkv' }] }, { Part: [{ file: '/b.mkv' }] }] }], true))
+      .toEqual(['/a.mkv', '/b.mkv']);
   });
 });
 
