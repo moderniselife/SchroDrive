@@ -9,6 +9,7 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 *Status: playback you can trust: every user warmed, self-healing library, safer API*
 
 ### Added ✨
+- **Warm-ups cache about 30 seconds of each title** (16–96 MB by bitrate) instead of a fixed 16 MB, which was under two seconds of a 4K remux, so high-bitrate titles don't stall right after starting while the next part is fetched
 - **Warm-up for every Plex user** (`src/integrations/plexUsers.ts`): On Deck for the owner, Plex Home profiles and shared friends, taken in turns, plus the episode after each one
 - **Self-checking playback** (`src/services/plexRepair.ts`): each warm-up pass test-reads random titles (`CACHE_SPOT_CHECKS`); a file that can't be read gets its folder rescanned by Plex, so it shows as unavailable or its replacement appears instead of failing on Play
 - **Plex hears about changes at once**: WebDAV folders are re-read in the background (`WEBDAV_REFRESH_PER_SEC`) and Plex rescans exactly the folders that changed; debrid torrents being added or removed do the same for that provider's folders

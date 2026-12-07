@@ -84,10 +84,15 @@ async function plexPage(pathAndQuery: string): Promise<any> {
   return res.data?.MediaContainer;
 }
 
+/** Each file's running time from the last listing, to size how much of it to cache. */
+const durations = new Map<string, number>();
+
 /** Just the fields startingFiles needs, so a 270k-episode library isn't held in memory whole. */
 export function compactItem(m: any): any {
   const file = m?.Media?.[0]?.Part?.[0]?.file;
   if (!file) return null;
+  const duration = Number(m?.Media?.[0]?.duration ?? m?.duration) || undefined;
+  if (duration) durations.set(file, duration);
   return { addedAt: m.addedAt, grandparentRatingKey: m.grandparentRatingKey, parentIndex: m.parentIndex, index: m.index, Media: [{ Part: [{ file }] }] };
 }
 
@@ -107,6 +112,7 @@ async function listAll(sectionKey: string, type: number): Promise<any[]> {
 
 /** Plex's starting files across every movie and show library. */
 export async function plexStartingFiles(): Promise<string[]> {
+  durations.clear();
   const sections: any[] = (await plexPage("/library/sections"))?.Directory || [];
   const movies: any[] = [], episodes: any[] = [];
   for (const s of sections) {
@@ -205,7 +211,7 @@ export function getPrewarmStatus(): PrewarmStatus {
 export async function prewarmPass(opts: {
   files?: () => Promise<string[]>;
   toLocal?: (p: string) => string | null | Promise<string | null>;
-  warm?: (f: string) => Promise<void>;
+  warm?: (f: string, plexFile?: string) => Promise<void>;
   hasRoom?: () => boolean;
   sleep?: (ms: number) => Promise<void>;
   repair?: (plexFile: string, reason: string) => Promise<boolean>;
@@ -223,7 +229,7 @@ export async function prewarmPass(opts: {
   const progress = opts.progress ?? loadProgress();
   const save = opts.save ?? saveProgress;
   const toLocal = opts.toLocal ?? ((p: string) => plexPathToLocal(p));
-  const warm = opts.warm ?? warmFile;
+  const warm = opts.warm ?? ((f: string, plexFile?: string) => warmFile(f, plexFile ? durations.get(plexFile) : undefined));
   const hasRoom = opts.hasRoom ?? (() => cacheHasRoom(config.mountCacheDir || path.join(config.dataDir || "./data", "rclone-cache")));
   const sleep = opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const repair = opts.repair ?? ((f: string, r: string) => repairPlexFile(f, r));
@@ -280,7 +286,7 @@ export async function prewarmPass(opts: {
       }
       held.set(key, used(key) + 1);
       try {
-        await withTimeout(warm(local), WARM_FILE_TIMEOUT_MS); // a hung read mustn't stall a worker for good
+        await withTimeout(warm(local, plexFile), WARM_FILE_TIMEOUT_MS); // a hung read mustn't stall a worker for good
         progress.warmedAt[plexFile] = now();
         progress.mountOf![plexFile] = key;
         warmed++;
