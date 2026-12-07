@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.14.0] - 2026-12-08
+*Status: playback you can trust: every user warmed, self-healing library, safer API*
+
+### Added ✨
+- **Warm-up for every Plex user** (`src/integrations/plexUsers.ts`): On Deck for the owner, Plex Home profiles and shared friends, taken in turns, plus the episode after each one
+- **Self-checking playback** (`src/services/plexRepair.ts`): each warm-up pass test-reads random titles (`CACHE_SPOT_CHECKS`); a file that can't be read gets its folder rescanned by Plex, so it shows as unavailable or its replacement appears instead of failing on Play
+- **Plex hears about changes at once**: WebDAV folders are re-read in the background (`WEBDAV_REFRESH_PER_SEC`) and Plex rescans exactly the folders that changed; debrid torrents being added or removed do the same for that provider's folders
+- **`schrodrive doctor`** and `GET /api/doctor`: checks mounts, bridges, cache disk, rclone, WebDAV options, Plex (token, library folders, risky settings), every debrid account (key, premium, days left) and the TMDB key, and says what to fix. Problems are logged a few minutes after start
+- **Health page** in the web GUI, backed by `GET /api/playback`
+- **Update guard** (`GET /api/update-safe`, `scripts/watchtower-pre-update.sh`): Watchtower postpones updates while someone is watching or Plex is scanning, for up to `UPDATE_GUARD_MAX_HOLD_H` hours
+
+### Fixed 🐛
+- **Restarts marked the library unavailable**: SchroDrive now pauses Plex scans on shutdown, at startup and before remounts, and `/health` only reports healthy once the mounts are up (at most 150 s), so Plex doesn't start scanning empty folders after a reboot
+- **Debrid listings dated everything "now"** (`src/services/webdavBridge.ts`): rclone discarded its cache and Plex re-checked every folder on every scan. Torrents now report the date they were added
+- **Dead download links served for hours**: cached links older than 15 minutes (`WEBDAV_URL_RECHECK_S`) get a one-byte check and are replaced if the CDN rejects them
+- **Titles added again and again**: a rate-limited or failing provider counted as "missing", and titles never matched torrent names with dots ("The.Powerpuff.Girls.2016"). Both fixed
+- **TorBox only listed its newest 100 torrents**, and that short list became the mount's fallback after an API error. It now pages through all of them
+- **Rate limiter** (`src/core/rateLimiter.ts`): simultaneous requests fired together; TorBox defaulted to one request every 5 seconds (its limit on adding torrents); learned slowdowns never relaxed. Requests now queue for a slot, TorBox starts at 300 ms, hourly limits only back off, and learned spacing is capped at 2.5 s and relaxes after 10 quiet minutes
+- **Organizer looked up every file online on every pass**: lookups are cached (30 days), a rejected TMDB key falls back to TVMaze/iTunes after one request, and the silent 10,000-file cap is now `ORG_MAX_FILES` (100,000)
+- **Database growth**: the organizer added an identical audit row for every unresolved file each pass (1.85 million rows / 624 MB on one server). Repeats are removed once at startup
+- **Blacklist backup** kept removed entries, so a recovery would re-block them
+- **A stray error ended the process** and took every mount down; it's now logged and SchroDrive keeps running
+- **Overlapping background jobs**: organizer, Seerr poller, Seerr recovery and mount checks no longer start on top of a slow previous run
+- **AllDebrid bridge port** clashed with Jackett (9117); it now defaults to 9128
+
+### Security 🔒
+- `GET /api/config` returned every token and API key in plain text, and the API allowed every origin. Credentials are now masked, masked values are ignored on save, and cross-origin access is off unless `CORS_ORIGINS` allows it
+
+### Changed ⚡
+- Per-request bridge log lines need `WEBDAV_BRIDGE_VERBOSE=true`; the compose file caps Docker's log at 150 MB
+- The Seerr poller no longer logs a line for every already-handled request
+
 ### Version [0.13.0] - 2026-12-07
 *Status: faster, self-healing mounts*
 
