@@ -686,6 +686,7 @@ export class RealDebridProvider implements DebridProvider {
       id: String(t.id),
       name: sanitiseName(t.filename || t.id),
       originalName: t.filename || t.id,
+      modified: Date.parse(t.added) || undefined,
       files: [],
     }));
   }

@@ -693,6 +693,7 @@ export class TorBoxProvider implements DebridProvider {
         id: String(t.id),
         name: sanitiseName(t.name || String(t.id)),
         originalName: t.name || String(t.id),
+        modified: Date.parse(t.created_at) || undefined,
         files: files.map((f: any) => ({
           id: String(f.id),
           name: sanitiseName(f.short_name || f.name || `file_${f.id}`),

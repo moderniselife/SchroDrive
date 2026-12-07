@@ -92,6 +92,8 @@ interface VirtualDirectory {
   name: string;
   /** Original unsanitised torrent name. */
   originalName: string;
+  /** When the torrent was added (ms since epoch); keeps listing dates stable. */
+  modified?: number;
   /** Files within this torrent. */
   files: VirtualFile[];
 }
@@ -336,6 +338,7 @@ function buildNestedFileResponses(
         responses.push(buildCollectionResponse(
           `${baseHref}/${encodeWebDavPath(collectionPath)}/`,
           childName,
+          lastModified,
         ));
       }
       continue;
@@ -360,13 +363,14 @@ function buildNestedFileResponses(
  * @param displayName - The human-readable directory name.
  * @returns An XML string representing the directory response.
  */
-function buildCollectionResponse(href: string, displayName: string): string {
+function buildCollectionResponse(href: string, displayName: string, lastModified?: string): string {
   return `  <D:response>
     <D:href>${xmlEscape(href)}</D:href>
     <D:propstat>
       <D:prop>
         <D:resourcetype><D:collection/></D:resourcetype>
-        <D:displayname>${xmlEscape(displayName)}</D:displayname>
+        <D:displayname>${xmlEscape(displayName)}</D:displayname>${lastModified ? `
+        <D:getlastmodified>${lastModified}</D:getlastmodified>` : ""}
       </D:prop>
       <D:status>HTTP/1.1 200 OK</D:status>
     </D:propstat>
@@ -1013,6 +1017,28 @@ async function resolveTBDownloadUrl(torrentId: string, fileId: string): Promise<
  * // rclone can now mount http://localhost:9115 as a WebDAV remote
  * ```
  */
+/**
+ * Fallback date for torrents whose provider gives none. Any fixed date works:
+ * what matters is that it never changes, because rclone discards its cached
+ * copy of a file whose date changes, and Plex re-checks every folder whose
+ * date changes. (Listings used to report "now" for everything.)
+ */
+const FALLBACK_MODIFIED = Date.UTC(2000, 0, 1);
+
+export function torrentModified(dir: { modified?: number }): string {
+  return new Date(dir.modified || FALLBACK_MODIFIED).toUTCString();
+}
+
+/**
+ * Date for a folder of torrents: its newest torrent, or the last time a
+ * torrent was added or removed if that is later, so removals show up too.
+ */
+export function folderModified(dirs: Array<{ modified?: number }>, listingChangedAt = 0): string {
+  let newest = listingChangedAt;
+  for (const d of dirs) newest = Math.max(newest, d.modified || FALLBACK_MODIFIED);
+  return new Date(newest || FALLBACK_MODIFIED).toUTCString();
+}
+
 /** How long a working download link is trusted before it is checked again. */
 export const URL_RECHECK_MS = Number(process.env.WEBDAV_URL_RECHECK_S || 900) * 1000;
 
@@ -1044,6 +1070,8 @@ export class WebDAVBridge {
   private readonly cache: BridgeCache;
   private server: http.Server | null = null;
   private lastRefresh: string | null = null;
+  /** When torrents were last added or removed (0 = not since start). */
+  private listingChangedAt = 0;
   /** Names in the last listing, used to notice torrents being added or removed. */
   private lastListing: Set<string> | null = null;
   /**
@@ -1293,22 +1321,22 @@ export class WebDAVBridge {
   private async handlePropfind(req: Request, res: Response): Promise<void> {
     const path = decodeURIComponent(req.path).replace(/\/+$/, "") || "/";
     const depth = req.headers["depth"] || "1";
-    const lastModified = new Date().toUTCString();
-
     logRequest(this.provider, `PROPFIND ${path} (depth: ${depth})`);
 
     // Root directory — list category directories
     if (path === "/" || path === "") {
       const responses: string[] = [];
 
+      const allDirs = await this.getDirectories();
+      const rootModified = folderModified(allDirs, this.listingChangedAt);
       // Always include the root collection itself
-      responses.push(buildCollectionResponse("/", ""));
+      responses.push(buildCollectionResponse("/", "", rootModified));
 
       // If depth > 0, include category directories
       if (depth !== "0") {
         for (const view of MEDIA_VIEWS) {
           const href = `/${encodeURIComponent(view)}/`;
-          responses.push(buildCollectionResponse(href, view));
+          responses.push(buildCollectionResponse(href, view, folderModified(this.filterDirectoriesByView(allDirs, view), this.listingChangedAt)));
         }
       }
 
@@ -1336,13 +1364,13 @@ export class WebDAVBridge {
 
         // Include the category directory itself
         const categoryHref = `/${encodeURIComponent(view)}/`;
-        responses.push(buildCollectionResponse(categoryHref, view));
+        responses.push(buildCollectionResponse(categoryHref, view, folderModified(filteredDirs, this.listingChangedAt)));
 
         // If depth > 0, include torrent directories
         if (depth !== "0") {
           for (const dir of filteredDirs) {
             const href = `/${encodeURIComponent(view)}/${encodeURIComponent(dir.name)}/`;
-            responses.push(buildCollectionResponse(href, dir.name));
+            responses.push(buildCollectionResponse(href, dir.name, torrentModified(dir)));
           }
         }
 
@@ -1374,7 +1402,7 @@ export class WebDAVBridge {
 
         // Include the directory itself
         const dirHref = `/${encodeURIComponent(view)}/${encodeURIComponent(dir.name)}/`;
-        responses.push(buildCollectionResponse(dirHref, dir.name));
+        responses.push(buildCollectionResponse(dirHref, dir.name, torrentModified(dir)));
 
         // If depth > 0, include files
         if (depth !== "0") {
@@ -1382,7 +1410,7 @@ export class WebDAVBridge {
             `/${encodeURIComponent(view)}/${encodeURIComponent(dir.name)}`,
             dir.name,
             files,
-            lastModified,
+            torrentModified(dir),
           ));
         }
 
@@ -1410,12 +1438,13 @@ export class WebDAVBridge {
         const responses = [buildCollectionResponse(
           `${baseHref}/${encodeWebDavPath(relativePath)}/`,
           relativePath.split("/").pop() || relativePath,
+          torrentModified(dir),
         )];
         responses.push(...buildNestedFileResponses(
           baseHref,
           dir.name,
           files,
-          lastModified,
+          torrentModified(dir),
           relativePath,
         ));
         res.status(207);
@@ -1431,7 +1460,7 @@ export class WebDAVBridge {
 
       const relativeFilePath = webDavRelativeFilePath(dir.name, file.name);
       const fileHref = `/${encodeURIComponent(view)}/${encodeURIComponent(dir.name)}/${encodeWebDavPath(relativeFilePath)}`;
-      const responses = [buildFileResponse(fileHref, file.name, file.size, lastModified)];
+      const responses = [buildFileResponse(fileHref, file.name, file.size, torrentModified(dir))];
 
       res.status(207);
       res.setHeader("Content-Type", "application/xml; charset=utf-8");
@@ -1460,7 +1489,7 @@ export class WebDAVBridge {
 
       // Include the directory itself
       const dirHref = `/${encodeURIComponent(dir.name)}/`;
-      responses.push(buildCollectionResponse(dirHref, dir.name));
+      responses.push(buildCollectionResponse(dirHref, dir.name, torrentModified(dir)));
 
       // If depth > 0, include files
       if (depth !== "0") {
@@ -1468,7 +1497,7 @@ export class WebDAVBridge {
           `/${encodeURIComponent(dir.name)}`,
           dir.name,
           files,
-          lastModified,
+          torrentModified(dir),
         ));
       }
 
@@ -1493,12 +1522,13 @@ export class WebDAVBridge {
       const responses = [buildCollectionResponse(
         `${baseHref}/${encodeWebDavPath(relativePath)}/`,
         relativePath.split("/").pop() || relativePath,
+        torrentModified(dir),
       )];
       responses.push(...buildNestedFileResponses(
         baseHref,
         dir.name,
         files,
-        lastModified,
+        torrentModified(dir),
         relativePath,
       ));
       res.status(207);
@@ -1514,7 +1544,7 @@ export class WebDAVBridge {
 
     const relativeFilePath = webDavRelativeFilePath(dir.name, file.name);
     const fileHref = `/${encodeURIComponent(dir.name)}/${encodeWebDavPath(relativeFilePath)}`;
-    const responses = [buildFileResponse(fileHref, file.name, file.size, lastModified)];
+    const responses = [buildFileResponse(fileHref, file.name, file.size, torrentModified(dir))];
 
     res.status(207);
     res.setHeader("Content-Type", "application/xml; charset=utf-8");
@@ -1737,10 +1767,11 @@ export class WebDAVBridge {
     const names = new Set(dirs.map((d) => d.name));
     const previous = this.lastListing;
     this.lastListing = names;
-    if (!previous || !this.onListingChanged) return;
+    if (!previous) return;
     const changed = previous.size !== names.size || [...names].some((n) => !previous.has(n));
     if (changed) {
-      try { this.onListingChanged(); } catch { /* best effort */ }
+      this.listingChangedAt = Date.now();
+      try { this.onListingChanged?.(); } catch { /* best effort */ }
     }
   }
 
