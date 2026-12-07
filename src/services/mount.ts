@@ -388,7 +388,8 @@ export async function getConfiguredMountReadiness(): Promise<MountReadiness[]> {
   }
   if (config.webdavMountsEnabled) roots.push(...getWebdavOrganiserRoots());
   if (roots.length === 0) return [];
-  return Promise.all(roots.map((root) => evaluateMountReadiness([root])));
+  // Ready results carry no path; keep the root so callers can name the mount
+  return Promise.all(roots.map(async (root) => ({ path: root, ...(await evaluateMountReadiness([root])) })));
 }
 
 /**
