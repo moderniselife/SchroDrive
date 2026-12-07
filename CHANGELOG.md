@@ -14,10 +14,13 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 - **Plex hears about changes at once**: WebDAV folders are re-read in the background (`WEBDAV_REFRESH_PER_SEC`) and Plex rescans exactly the folders that changed; debrid torrents being added or removed do the same for that provider's folders
 - **`schrodrive doctor`** and `GET /api/doctor`: checks mounts, bridges, cache disk, rclone, WebDAV options, Plex (token, library folders, risky settings), every debrid account (key, premium, days left) and the TMDB key, and says what to fix. Problems are logged a few minutes after start
 - **Health page** in the web GUI, backed by `GET /api/playback`
+- **Playback settings in the web GUI** (Settings > Mounts > Playback): Plex, cache folder and size, warm-up, spot checks, recovery and refresh rate
 - **Update guard** (`GET /api/update-safe`, `scripts/watchtower-pre-update.sh`): Watchtower postpones updates while someone is watching or Plex is scanning, for up to `UPDATE_GUARD_MAX_HOLD_H` hours
 
 ### Fixed 🐛
 - **Restarts marked the library unavailable**: SchroDrive now pauses Plex scans on shutdown, at startup and before remounts, and `/health` only reports healthy once the mounts are up (at most 150 s), so Plex doesn't start scanning empty folders after a reboot
+- **Recovery rescanned whole libraries** (`src/services/plexHeal.ts`): after an outage SchroDrive asked Plex to rescan every library, which takes hours on a big WebDAV library. It now reads which items Plex marks unavailable and rescans only their folders (3,130 unavailable anime episodes: 136 folder scans instead of four full libraries), and skips the scan entirely when nothing is unavailable
+- **Every watchlist grab rescanned all of Plex**, before the download even existed. With SchroDrive's mounts, the new folder is scanned when it appears instead
 - **Debrid listings dated everything "now"** (`src/services/webdavBridge.ts`): rclone discarded its cache and Plex re-checked every folder on every scan. Torrents now report the date they were added
 - **Dead download links served for hours**: cached links older than 15 minutes (`WEBDAV_URL_RECHECK_S`) get a one-byte check and are replaced if the CDN rejects them
 - **Titles added again and again**: a rate-limited or failing provider counted as "missing", and titles never matched torrent names with dots ("The.Powerpuff.Girls.2016"). Both fixed
