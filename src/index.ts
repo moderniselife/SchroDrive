@@ -10,6 +10,7 @@ import { mountVirtualDrive, unmountAll, getConfiguredMountReadiness, getExternal
 import { scanDeadOnce, startDeadScanner } from "./services/deadScanner";
 import { startCacheWarmer } from "./services/cacheWarmer";
 import { startStartWarmer } from "./services/startWarmer";
+import { startAnalysisBackfill } from "./services/analysisBackfill";
 import { organizeOnce, startOrganizerWatch } from "./services/organizer";
 import { startWatchlistPoller } from "./services/mediaServerWatchlist";
 import { startStremioAddonServer } from "./services/stremioAddon";
@@ -117,7 +118,9 @@ program
       startStartWarmer();
       scheduleStartupDoctor();
       scheduleDatabaseBackups();
-      schedulePeriodicHeal(async () => (await getConfiguredMountReadiness()).every((r) => r.ready) && getExternalWebdavStatus().every((w) => w.healthy));
+      const mountsReady = async () => (await getConfiguredMountReadiness()).every((r) => r.ready) && getExternalWebdavStatus().every((w) => w.healthy);
+      schedulePeriodicHeal(mountsReady);
+      startAnalysisBackfill(mountsReady);
     }
     
     if (config.runDeadScannerWatch) {
