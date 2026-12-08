@@ -34,6 +34,16 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.14.4',
+    date: '2026-12-08',
+    emoji: '🔬',
+    tagline: 'titles Plex never analysed start faster',
+    changes: [
+      { category: 'Added', text: 'Plex analysis backfill: everything Plex never analysed (no running time or codecs) is analysed in the background, so Play no longer waits for Plex to analyse it first, running times show and Tunarr can schedule it (PLEX_ANALYZE_BACKFILL)' },
+      { category: 'Fixed', text: 'A mount that takes minutes to start (rclone reading a big cache) is no longer killed by the health monitor and restarted forever' },
+    ],
+  },
+  {
     version: 'v0.14.3',
     date: '2026-12-08',
     emoji: '🏎️',

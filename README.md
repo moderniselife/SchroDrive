@@ -899,6 +899,9 @@ labels:
 | `MOUNT_VFS_CACHE_MAX_AGE` | `720h` | VFS cache max age |
 | `CACHE_PREWARM` | `webdav` | Caches the start of every movie and each show's first episode in the background, newest first, so a title nobody has played yet still starts in under a second instead of 15–20 s on a slow WebDAV source. `all` includes debrid sources (uses their API), `off` turns it off. Needs `MOUNT_VFS_CACHE_MODE=full`. Uses at most half of each mount's `vfs-cache-max-size` (about 40 MB per title, so 50G covers ~640 titles and 2T ~26,000) and pauses when the cache disk drops below 15% free |
 | `PREWARM_CONCURRENCY` | `2` | Files pre-warmed at once; pre-warm pauses while anyone is watching |
+| `PLEX_ANALYZE_BACKFILL` | `on` | Asks Plex to analyse every movie and episode it never read (no running time or codecs), so they start without Plex analysing them on Play first, show their running time and can be scheduled by Tunarr. Episodes of watched shows first, then movies, then the rest; pauses while anyone is watching, while Plex scans and while a mount is down. `off` turns it off |
+| `PLEX_ANALYZE_CONCURRENCY` | `2` | Items the analysis backfill keeps Plex working on at once |
+| `MOUNT_STARTUP_GRACE_MS` | `1800000` | How long a mount whose rclone is running may take to appear (it reads its cache records first) before the health monitor restarts it |
 | `CACHE_SPOT_CHECKS` | `5` | Random titles per library the warm-up test-reads each pass; a file that can't be read gets its folder rescanned by Plex so it shows as unavailable (or its replacement appears) instead of failing on Play. `0` turns it off |
 | `CACHE_WARM_ENABLED` | `true` | Pre-read the start and end of what Plex shows in On Deck and Recently Added, so those titles start instantly (needs `PLEX_URL`, `PLEX_TOKEN` and a VFS cache) |
 | `PLEX_REFRESH_ON_MOUNT` | `true` | Ask Plex to rescan once all mounts are healthy after startup or an outage, so files it marked unavailable come back |

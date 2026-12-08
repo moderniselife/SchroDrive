@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.14.4] - 2026-12-08
+*Status: titles Plex never analysed start faster, and a slow-starting mount isn't killed*
+
+### Added ✨
+- **Plex analysis backfill** (`src/services/analysisBackfill.ts`): Plex reads each file's details (running time, codecs) when it adds it, but on a slow or briefly unavailable source that read fails and Plex never retries. On one 427k-file library, 216,000 movies and episodes had never been analysed: Plex analysed them on the spot when someone pressed Play, adding a whole extra round of reads (20–30 s on a WebDAV source answering in 2–9 s per read), they showed no running time, and Tunarr skipped them. SchroDrive now works through them in the background (`PLEX_ANALYZE_CONCURRENCY`, default 2), episodes of shows someone has watched first, then movies, then the rest, newest first. It pauses while anyone is watching, while Plex is scanning and while a mount is down, retries failures a day later, and shows its progress in `/api/health`. Plex's reads also cache each file's start and end. `PLEX_ANALYZE_BACKFILL=off` turns it off
+
+### Fixed 🐛
+- **A mount that was slow to start was killed and restarted forever** (`src/services/mount.ts`): before it mounts, rclone reads the records of everything in its cache, which takes minutes for a large cache on spinning disks when the filesystem cache is cold. The health monitor counted those minutes as failures and remounted after five, which restarted the read, so the mount stayed down (8 minutes in one case, and it would have been indefinite on a bigger cache). A mount whose rclone is alive but not mounted yet is now left to start for up to 30 minutes (`MOUNT_STARTUP_GRACE_MS`)
+
 ### Version [0.14.3] - 2026-12-08
 *Status: browsing a busy WebDAV library is fast again*
 
