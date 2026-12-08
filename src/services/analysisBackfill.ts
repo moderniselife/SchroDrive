@@ -147,12 +147,18 @@ export async function plexCandidates(): Promise<Candidate[]> {
   return prioritise(out);
 }
 
+/**
+ * How one item ended: analysed; still waiting in Plex's queue when we stopped
+ * watching (Plex usually finishes it later); gone from Plex; or failed.
+ */
+export type Outcome = true | false | "timeout" | "gone";
+
 /** Asks Plex to analyse one item and waits until it has a running time. */
-export async function analyseInPlex(key: string, timeoutMs = ANALYZE_TIMEOUT_MS): Promise<boolean> {
+export async function analyseInPlex(key: string, timeoutMs = ANALYZE_TIMEOUT_MS): Promise<Outcome> {
   const base = config.plexUrl.replace(/\/$/, "");
   const item = async () => (await plexGet(`/library/metadata/${key}`, 30_000))?.Metadata?.[0];
   const before = await item();
-  if (!before) return false; // gone from Plex
+  if (!before) return "gone";
   if (!needsAnalysis(before)) return true; // done meanwhile (Plex analysed it on play)
   await axios.put(`${base}/library/metadata/${key}/analyze`, null, { headers: { "X-Plex-Token": config.plexToken }, timeout: 30_000 });
   const deadline = Date.now() + timeoutMs;
@@ -161,7 +167,9 @@ export async function analyseInPlex(key: string, timeoutMs = ANALYZE_TIMEOUT_MS)
     const m = await item().catch(() => undefined);
     if (m && !needsAnalysis(m)) return true;
   }
-  return false;
+  // Plex analyses one file at a time, its own new additions included: the
+  // request is queued, not lost
+  return "timeout";
 }
 
 interface Progress { failedAt: Record<string, number> }
@@ -190,11 +198,14 @@ export interface AnalysisStatus {
   remaining: number;
   done: number;
   failed: number;
+  /** Still queued in Plex when we stopped waiting (usually finished later). */
+  queued: number;
+  lastError: string | null;
   paused: "playback" | "scan" | "mounts" | "space" | null;
   lastTitle: string | null;
   startedAt: string | null;
 }
-const status: AnalysisStatus = { enabled: false, remaining: 0, done: 0, failed: 0, paused: null, lastTitle: null, startedAt: null };
+const status: AnalysisStatus = { enabled: false, remaining: 0, done: 0, failed: 0, queued: 0, lastError: null, paused: null, lastTitle: null, startedAt: null };
 
 export function getAnalysisStatus(): AnalysisStatus {
   return { ...status };
@@ -203,7 +214,7 @@ export function getAnalysisStatus(): AnalysisStatus {
 /** One pass through everything Plex hasn't analysed. Returns how many were analysed. */
 export async function analysisPass(opts: {
   candidates?: () => Promise<Candidate[]>;
-  analyse?: (key: string) => Promise<boolean>;
+  analyse?: (key: string) => Promise<Outcome>;
   warm?: (plexFile: string) => Promise<void>;
   repair?: (plexFile: string, reason: string) => Promise<boolean>;
   streaming?: () => Promise<boolean>;
@@ -282,18 +293,32 @@ export async function analysisPass(opts: {
       const c = items[i];
       const readError = await readResult[i];
       await waitUntilQuiet();
-      let ok = false;
+      let outcome: Outcome = false;
+      let reason = "";
       if (readError && isUnreadable({ code: readError })) {
         // The file itself can't be read: Plex would only time out on it
+        reason = `can't read the file (${readError})`;
         if (c.file) await repair(c.file, readError).catch(() => false);
       } else {
         try {
-          ok = await analyse(c.key);
-        } catch {
-          ok = false;
+          outcome = await analyse(c.key);
+          if (outcome === false) reason = "Plex didn't analyse it";
+        } catch (err: any) {
+          outcome = false;
+          reason = err?.response?.status ? `Plex answered ${err.response.status}` : (err?.message || String(err));
         }
       }
       status.remaining--;
+      if (outcome === "timeout" || outcome === "gone") {
+        // Not a failure of the source: Plex is busy, or the item was removed
+        if (outcome === "timeout") {
+          status.queued++;
+          progress.failedAt[c.key] = now();
+        }
+        if (++sinceSave >= 25) { save(progress); sinceSave = 0; }
+        continue;
+      }
+      const ok = outcome === true;
       if (ok) {
         analysed++;
         status.done++;
@@ -303,12 +328,18 @@ export async function analysisPass(opts: {
         if (analysed % 250 === 0) console.log(`[${new Date().toISOString()}][analyse] ${analysed} analysed this pass, ${status.remaining} to go`);
       } else {
         status.failed++;
+        status.lastError = `${c.title}: ${reason}`;
+        if (status.failed <= 20 || status.failed % 100 === 0) {
+          console.warn(`[${new Date().toISOString()}][analyse] ${c.title}: ${reason}`);
+        }
         progress.failedAt[c.key] = now();
-        // A run of failures usually means a source is down rather than bad files: back off
+        // A run of failures with a mount down means an outage: wait it out.
+        // With every mount working they're just bad files, so keep going.
         if (++failStreak >= 10) {
-          console.warn(`[${new Date().toISOString()}][analyse] ${failStreak} items in a row failed; pausing 15 min`);
+          const down = !(await mountsReady().catch(() => false));
+          console.warn(`[${new Date().toISOString()}][analyse] ${failStreak} items in a row failed (last: ${reason}); ${down ? "a mount is down, pausing 15 min" : "mounts are fine, pausing 1 min"}`);
           failStreak = 0;
-          await sleep(15 * 60_000);
+          await sleep(down ? 15 * 60_000 : 60_000);
           checkedAt = 0;
         }
       }

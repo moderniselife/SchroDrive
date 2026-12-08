@@ -178,3 +178,28 @@ describe("analysisPass pauses for space", () => {
     expect(waited).toBe(1);
   });
 });
+
+describe("analysisPass when Plex is busy", () => {
+  test("a timeout counts as queued, not failed, and never pauses the pass", async () => {
+    let paused = 0;
+    const many: Candidate[] = Array.from({ length: 15 }, (_, n) => ({ key: String(n), title: `t${n}`, tier: 1, addedAt: n }));
+    const progress = { failedAt: {} as Record<string, number> };
+    await analysisPass({
+      sleep: async (ms) => { if (ms >= 60_000) paused++; }, save: () => {}, scanning: async () => false, mountsReady: async () => true, streaming: async () => false,
+      progress, now: () => 1_000_000_000, candidates: async () => many, analyse: async () => "timeout", concurrency: 1,
+    });
+    expect(paused).toBe(0);
+    expect(Object.keys(progress.failedAt).length).toBe(15); // asked again tomorrow
+  });
+
+  test("failures with every mount working pause briefly, not for 15 minutes", async () => {
+    const pauses: number[] = [];
+    const many: Candidate[] = Array.from({ length: 10 }, (_, n) => ({ key: String(n), title: `t${n}`, tier: 1, addedAt: n }));
+    await analysisPass({
+      sleep: async (ms) => { pauses.push(ms); }, save: () => {}, scanning: async () => false, mountsReady: async () => true, streaming: async () => false,
+      progress: { failedAt: {} }, now: () => 1_000_000_000, candidates: async () => many, analyse: async () => false, concurrency: 1,
+    });
+    expect(pauses).toContain(60_000);
+    expect(pauses).not.toContain(15 * 60_000);
+  });
+});
