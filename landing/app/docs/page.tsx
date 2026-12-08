@@ -689,7 +689,7 @@ const TROUBLESHOOTING = [
   },
   {
     problem: 'A title takes a long time to start the first time',
-    answer: 'The first play has to fetch the start and end of the file from the source. Titles on deck and the newest additions are warmed ahead of time, and CACHE_PREWARM caches the start of every movie and each show\'s first episode in the background (watch its progress on the Health page). Give the cache room: MOUNT_CACHE_DIR on a big disk and a generous vfs-cache-max-size.',
+    answer: 'The first play has to fetch the start and end of the file from the source. Titles on deck and the newest additions are warmed ahead of time, and CACHE_PREWARM caches the start of every movie and each show\'s first episode in the background (watch its progress on the Health page). Titles Plex never analysed also start slowly, because Plex analyses them on Play first; SchroDrive analyses those in the background (PLEX_ANALYZE_BACKFILL). Give the cache room: MOUNT_CACHE_DIR on a big disk and a generous vfs-cache-max-size.',
   },
   {
     problem: 'An upgraded or replaced episode won\'t play',
