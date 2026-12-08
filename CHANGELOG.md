@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.14.7] - 2026-12-08
+*Status: new debrid files reach Tachyon in seconds*
+
+### Added ✨
+- **File events for Tachyon** (`src/services/tachyonEvents.ts`, `src/services/webdavBridge.ts`): when a provider's listing gains or loses torrents, SchroDrive posts each file as an `added` or `removed` event to `TACHYON_EVENTS_URL` (with `X-Tachyon-Key: TACHYON_INGEST_KEY`), batched every few seconds and retried up to five times. Paths are rooted at the provider (`/realdebrid/movies/<torrent>/<file>`), which Tachyon maps to its sources. Off unless the URL is set; Plex is unaffected
+
 ### Version [0.14.6] - 2026-12-08
 *Status: the analysis backfill keeps going when Plex is busy*
 

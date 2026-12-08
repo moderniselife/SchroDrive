@@ -34,6 +34,15 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.14.7',
+    date: '2026-12-08',
+    emoji: '🛰️',
+    tagline: 'new debrid files reach Tachyon in seconds',
+    changes: [
+      { category: 'Added', text: 'Optional file events for Tachyon: torrents that appear or disappear on a provider are posted to TACHYON_EVENTS_URL (batched, retried), so Tachyon can show and play them without a scan' },
+    ],
+  },
+  {
     version: 'v0.14.6',
     date: '2026-12-08',
     emoji: '🧭',

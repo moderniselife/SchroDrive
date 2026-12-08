@@ -20,6 +20,7 @@
  * @module webdavBridge
  */
 
+import { tachyonEvents, bridgeEventPath, type TachyonEvent } from "./tachyonEvents";
 import express, { type Request, type Response, type NextFunction } from "express";
 import http from "http";
 import fs from "fs";
@@ -1123,6 +1124,8 @@ export class WebDAVBridge {
   private listingChangedAt = 0;
   /** Names in the last listing, used to notice torrents being added or removed. */
   private lastListing: Set<string> | null = null;
+  /** The directories of the last listing, by name, for file events on removal. */
+  private lastDirs: Map<string, VirtualDirectory> = new Map();
   /**
    * Called when torrents appear or disappear, so the FUSE mount can drop its
    * directory cache straight away instead of waiting for it to expire.
@@ -1883,10 +1886,46 @@ export class WebDAVBridge {
     this.lastListing = names;
     if (!previous) return;
     const changed = previous.size !== names.size || [...names].some((n) => !previous.has(n));
+    const before = this.lastDirs;
+    this.lastDirs = new Map(dirs.map((d) => [d.name, d]));
     if (changed) {
       this.listingChangedAt = Date.now();
       try { this.onListingChanged?.(); } catch { /* best effort */ }
+      if (tachyonEvents.enabled) {
+        const added = dirs.filter((d) => !previous.has(d.name));
+        const removed = [...previous].filter((n) => !names.has(n)).map((n) => before.get(n)).filter((d): d is VirtualDirectory => !!d);
+        void this.emitTachyonEvents(added, removed);
+      }
     }
+  }
+
+  /** Tell Tachyon about the files of torrents that appeared or disappeared. */
+  private async emitTachyonEvents(added: VirtualDirectory[], removed: VirtualDirectory[]): Promise<void> {
+    const events: TachyonEvent[] = [];
+    for (const d of removed) {
+      const files = d.files.length > 0 ? d.files : (this.cache.getStaleTorrentInfo(d.id) || []);
+      const category = this.categoryOf(d);
+      for (const f of files) {
+        events.push({ event: "removed", path: bridgeEventPath(this.provider, category, d.name, webDavRelativeFilePath(d.name, f.name)) });
+      }
+    }
+    for (const d of added) {
+      try {
+        const files = await this.getFilesForTorrent(d);
+        const category = this.categoryOf(d);
+        for (const f of files) {
+          events.push({
+            event: "added",
+            path: bridgeEventPath(this.provider, category, d.name, webDavRelativeFilePath(d.name, f.name)),
+            size: f.size,
+            mtime: d.modified,
+          });
+        }
+      } catch (err: any) {
+        logWarn(this.provider, `Tachyon event for ${d.name} skipped: ${err?.message || err}`);
+      }
+    }
+    tachyonEvents.push(...events);
   }
 
   /**
