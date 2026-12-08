@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { analysisPass, backfillEnabled, needsAnalysis, prioritise, type Candidate } from "../../../src/services/analysisBackfill";
+import { analysisPass, analysisRanges, backfillEnabled, needsAnalysis, prioritise, type Candidate } from "../../../src/services/analysisBackfill";
 
 const file = (duration?: number) => ({ Media: [{ ...(duration ? { duration } : {}), Part: [{ file: "/x.mkv" }] }] });
 
@@ -78,6 +78,102 @@ describe("analysisPass", () => {
       analyse: async () => true,
       streaming: async () => false,
       mountsReady: async () => down-- <= 0,
+    });
+    expect(waited).toBe(1);
+  });
+});
+
+describe("analysisPass reads ahead of Plex", () => {
+  const base = { sleep: async () => {}, save: () => {}, scanning: async () => false, mountsReady: async () => true, streaming: async () => false, now: () => 1_000_000_000 };
+  const withFiles: Candidate[] = [1, 2, 3, 4, 5, 6].map((n) => ({ key: String(n), title: `t${n}`, tier: 1, addedAt: n, file: `/f${n}.mkv` }));
+
+  test("each file is in the cache before Plex analyses it", async () => {
+    const events: string[] = [];
+    await analysisPass({
+      ...base,
+      progress: { failedAt: {} },
+      candidates: async () => withFiles,
+      warm: async (f) => { events.push(`read ${f}`); },
+      analyse: async (k) => { events.push(`analyse /f${k}.mkv`); return true; },
+      concurrency: 1,
+      warmConcurrency: 2,
+    });
+    for (const c of withFiles) expect(events.indexOf(`read ${c.file}`)).toBeLessThan(events.indexOf(`analyse ${c.file}`));
+  });
+
+  test("reads stay at most `lead` items ahead of the analysis", async () => {
+    let reads = 0, analysed = 0, maxAhead = 0;
+    await analysisPass({
+      ...base,
+      progress: { failedAt: {} },
+      candidates: async () => withFiles,
+      warm: async () => { reads++; maxAhead = Math.max(maxAhead, reads - analysed); await Promise.resolve(); },
+      analyse: async () => { await new Promise((r) => setTimeout(r, 2)); analysed++; return true; },
+      concurrency: 1,
+      warmConcurrency: 4,
+      lead: 2,
+    });
+    expect(reads).toBe(6);
+    expect(maxAhead).toBeLessThanOrEqual(3);
+  });
+
+  test("a file that can't be read goes to Plex to rescan, and isn't analysed", async () => {
+    const analysed: string[] = [], repaired: string[] = [];
+    const progress = { failedAt: {} as Record<string, number> };
+    await analysisPass({
+      ...base,
+      progress,
+      candidates: async () => withFiles.slice(0, 2),
+      warm: async (f) => { if (f === "/f1.mkv") throw Object.assign(new Error("gone"), { code: "ENOENT" }); },
+      repair: async (f) => { repaired.push(f); return true; },
+      analyse: async (k) => { analysed.push(k); return true; },
+      concurrency: 1,
+    });
+    expect(repaired).toEqual(["/f1.mkv"]);
+    expect(analysed).toEqual(["2"]);
+    expect(Object.keys(progress.failedAt)).toEqual(["1"]);
+  });
+
+  test("a slow read (timeout) still lets Plex try", async () => {
+    const analysed: string[] = [];
+    await analysisPass({
+      ...base,
+      progress: { failedAt: {} },
+      candidates: async () => withFiles.slice(0, 1),
+      warm: async () => { throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }); },
+      repair: async () => true,
+      analyse: async (k) => { analysed.push(k); return true; },
+    });
+    expect(analysed).toEqual(["1"]);
+  });
+});
+
+describe("analysisRanges", () => {
+  const MB = 1024 * 1024;
+  test("start, middle and end of a large file, like Plex's analysis reads", () => {
+    const size = 2251 * MB;
+    const r = analysisRanges(size);
+    expect(r[0]).toEqual([0, 32 * MB]);
+    const mid = Math.floor(size / 2);
+    expect(r[1][0]).toBeLessThan(mid);
+    expect(r[1][1]).toBeGreaterThan(mid + 8 * MB);
+    expect(r[2]).toEqual([size - 2 * MB, size]);
+  });
+  test("a small file is read whole", () => {
+    expect(analysisRanges(50 * MB)).toEqual([[0, 50 * MB]]);
+  });
+});
+
+describe("analysisPass pauses for space", () => {
+  test("waits while the cache disk is nearly full", async () => {
+    let t = 1_000_000_000, full = 1, waited = 0;
+    await analysisPass({
+      sleep: async () => { waited++; }, save: () => {}, scanning: async () => false, mountsReady: async () => true, streaming: async () => false,
+      hasRoom: () => full-- <= 0,
+      progress: { failedAt: {} },
+      now: () => (t += 31_000),
+      candidates: async () => [{ key: "1", title: "t", tier: 1, addedAt: 1 }],
+      analyse: async () => true,
     });
     expect(waited).toBe(1);
   });

@@ -34,6 +34,15 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.14.5',
+    date: '2026-12-08',
+    emoji: '⚡',
+    tagline: 'the analysis backfill is about ten times faster',
+    changes: [
+      { category: 'Changed', text: 'SchroDrive reads the parts of each file Plex\'s analysis needs (start, middle, end) into the cache first, several at once, so Plex analyses from local disk in 2–5 s instead of 20–30 s and no longer hits its 30-second limit' },
+    ],
+  },
+  {
     version: 'v0.14.4',
     date: '2026-12-08',
     emoji: '🔬',

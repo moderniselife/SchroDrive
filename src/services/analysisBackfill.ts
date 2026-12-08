@@ -11,23 +11,37 @@
  *   extra round of reads (often 20–30 s) before the video starts;
  * - show no running time, and tools that schedule by duration (Tunarr) skip them.
  *
- * This works through them in the background, PLEX_ANALYZE_CONCURRENCY at a
- * time (default 2): it asks Plex to analyse each one and waits until Plex has
- * the duration. Episodes of shows someone has watched go first, then movies,
- * then everything else, newest first. It pauses while anyone is watching,
- * while Plex is scanning and while a mount is down. Items that fail are
- * retried a day later. PLEX_ANALYZE_BACKFILL=off turns it off.
+ * Plex analyses one file at a time and kills an analysis after 30 seconds.
+ * On a source answering in 2–9 s per read, an analysis takes 20–30 s, so many
+ * are killed and the file stays unanalysed. Plex only trusts its own analysis,
+ * so Plex still does it, but SchroDrive does the slow part first: it reads
+ * the parts of the file Plex's analysis reads (the first 32 MB, about 64 MB
+ * around the middle and the last 2 MB) into rclone's cache, the three parts
+ * in parallel, several files at once and a few dozen ahead
+ * (PLEX_ANALYZE_WARM_CONCURRENCY, default 4). Plex then analyses from local
+ * disk: about 2 s per file instead of 20–30 s. A file that can't be read at
+ * all is sent to Plex to rescan instead of waiting for Plex to time out on it.
  *
- * Plex's reads go through rclone's cache, so analysing a file also caches its
- * start and end: the next play opens from local disk.
+ * Episodes of shows someone has watched go first, then movies, then
+ * everything else, newest first. It pauses while anyone is watching, while
+ * Plex is scanning and while a mount is down. Items that fail are retried a
+ * day later. PLEX_ANALYZE_BACKFILL=off turns it off. As a side effect every
+ * analysed title has its start cached, so its first play opens from disk.
  */
 import * as fs from "fs";
 import * as path from "path";
 import axios from "axios";
 import { config } from "../core/config";
 import { isAnyMediaServerStreaming, plexScanActivity } from "../integrations/plex";
+import { plexPathToLocal, withTimeout, isUnreadable, WARM_FILE_TIMEOUT_MS } from "./cacheWarmer";
+import { cacheHasRoom } from "./startWarmer";
+import { repairPlexFile } from "./plexRepair";
 
 export const ANALYZE_CONCURRENCY = Number(process.env.PLEX_ANALYZE_CONCURRENCY) || 2;
+/** Files read into the cache at once, ahead of Plex's analysis. */
+export const ANALYZE_WARM_CONCURRENCY = Number(process.env.PLEX_ANALYZE_WARM_CONCURRENCY) || 4;
+/** How far the cache reads may run ahead of Plex, in items. */
+const WARM_LEAD = 24;
 /** How long to wait for Plex to finish one item before counting it as failed. */
 export const ANALYZE_TIMEOUT_MS = Number(process.env.PLEX_ANALYZE_TIMEOUT_MS) || 5 * 60_000;
 const RETRY_MS = 24 * 60 * 60 * 1000;
@@ -45,7 +59,44 @@ export function needsAnalysis(m: any): boolean {
   return !media.some((x) => Number(x?.duration) > 0);
 }
 
-export interface Candidate { key: string; title: string; tier: number; addedAt: number }
+function firstFile(m: any): string | undefined {
+  for (const media of m?.Media || []) for (const part of media?.Part || []) if (part?.file) return String(part.file);
+  return undefined;
+}
+
+const MB = 1024 * 1024;
+
+/**
+ * The byte ranges Plex's analysis reads: the start, a stretch around the
+ * middle (it seeks to half the running time) and the end. Measured on the
+ * cache after a cold analysis of a 2.2 GB episode: 0–32 MB, 1134–1181 MB and
+ * the last 0.7 MB.
+ */
+export function analysisRanges(size: number): Array<[number, number]> {
+  if (size <= 96 * MB) return [[0, size]];
+  const mid = Math.floor(size / 2);
+  // It seeks by time, not bytes, so on variable-bitrate files the spot can be ~30 MB either side of halfway
+  return [[0, 32 * MB], [mid - 32 * MB, mid + 32 * MB], [size - 2 * MB, size]];
+}
+
+/** Reads the parts of a Plex file that Plex's analysis needs into rclone's cache, in parallel. */
+export async function warmForAnalysis(plexFile: string): Promise<void> {
+  const local = await plexPathToLocal(plexFile);
+  if (!local) return; // not on a SchroDrive mount (or the mount is down): leave it to Plex
+  const fh = await fs.promises.open(local, "r");
+  try {
+    const { size } = await fh.stat();
+    const readRange = async ([from, to]: [number, number]) => {
+      const buf = Buffer.alloc(MB);
+      for (let pos = from; pos < to; pos += MB) await fh.read(buf, 0, Math.min(MB, to - pos), pos);
+    };
+    await withTimeout(Promise.all(analysisRanges(size).map(readRange)), WARM_FILE_TIMEOUT_MS);
+  } finally {
+    await fh.close();
+  }
+}
+
+export interface Candidate { key: string; title: string; tier: number; addedAt: number; file?: string }
 
 /** Shows someone has watched first (tier 0), then movies (1), then the rest (2); newest first within each. */
 export function prioritise(items: Candidate[]): Candidate[] {
@@ -77,7 +128,7 @@ export async function plexCandidates(): Promise<Candidate[]> {
     const key = String(s.key);
     if (s.type === "movie") {
       await listSection(key, 1, (page) => {
-        for (const m of page) if (needsAnalysis(m)) out.push({ key: String(m.ratingKey), title: m.title, tier: 1, addedAt: Number(m.addedAt) || 0 });
+        for (const m of page) if (needsAnalysis(m)) out.push({ key: String(m.ratingKey), title: m.title, tier: 1, addedAt: Number(m.addedAt) || 0, file: firstFile(m) });
       });
     } else if (s.type === "show") {
       const watched = new Set<string>();
@@ -88,7 +139,7 @@ export async function plexCandidates(): Promise<Candidate[]> {
         for (const e of page) {
           if (!needsAnalysis(e)) continue;
           const tier = watched.has(String(e.grandparentRatingKey)) ? 0 : 2;
-          out.push({ key: String(e.ratingKey), title: `${e.grandparentTitle} S${e.parentIndex}E${e.index}`, tier, addedAt: Number(e.addedAt) || 0 });
+          out.push({ key: String(e.ratingKey), title: `${e.grandparentTitle} S${e.parentIndex}E${e.index}`, tier, addedAt: Number(e.addedAt) || 0, file: firstFile(e) });
         }
       });
     }
@@ -139,7 +190,7 @@ export interface AnalysisStatus {
   remaining: number;
   done: number;
   failed: number;
-  paused: "playback" | "scan" | "mounts" | null;
+  paused: "playback" | "scan" | "mounts" | "space" | null;
   lastTitle: string | null;
   startedAt: string | null;
 }
@@ -153,23 +204,32 @@ export function getAnalysisStatus(): AnalysisStatus {
 export async function analysisPass(opts: {
   candidates?: () => Promise<Candidate[]>;
   analyse?: (key: string) => Promise<boolean>;
+  warm?: (plexFile: string) => Promise<void>;
+  repair?: (plexFile: string, reason: string) => Promise<boolean>;
   streaming?: () => Promise<boolean>;
   scanning?: () => Promise<boolean>;
   mountsReady?: () => Promise<boolean>;
+  hasRoom?: () => boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   progress?: Progress;
   save?: (p: Progress) => void;
   concurrency?: number;
+  warmConcurrency?: number;
+  lead?: number;
 } = {}): Promise<number> {
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const progress = opts.progress ?? loadProgress();
   const save = opts.save ?? saveProgress;
   const analyse = opts.analyse ?? ((k: string) => analyseInPlex(k));
+  const warm = opts.warm ?? warmForAnalysis;
+  const repair = opts.repair ?? ((f: string, r: string) => repairPlexFile(f, r));
   const streaming = opts.streaming ?? (() => isAnyMediaServerStreaming().catch(() => false));
   const scanning = opts.scanning ?? (async () => (await plexScanActivity().catch(() => null)) !== null);
   const mountsReady = opts.mountsReady ?? (async () => true);
+  const hasRoom = opts.hasRoom ?? (() => cacheHasRoom(config.mountCacheDir || path.join(config.dataDir || "./data", "rclone-cache")));
+  const lead = Math.max(1, opts.lead ?? WARM_LEAD);
 
   // Check what's going on at most every 30 s; while anything says wait, wait a minute
   let checkedAt = 0;
@@ -177,7 +237,7 @@ export async function analysisPass(opts: {
   const waitUntilQuiet = async () => {
     for (;;) {
       if (now() - checkedAt > 30_000) {
-        blocker = (await streaming()) ? "playback" : (await scanning()) ? "scan" : !(await mountsReady()) ? "mounts" : null;
+        blocker = (await streaming()) ? "playback" : (await scanning()) ? "scan" : !(await mountsReady()) ? "mounts" : !hasRoom() ? "space" : null;
         checkedAt = now();
       }
       status.paused = blocker;
@@ -190,16 +250,48 @@ export async function analysisPass(opts: {
   const items = (await (opts.candidates ?? plexCandidates)()).filter((c) => now() - (progress.failedAt[c.key] || 0) >= RETRY_MS);
   status.remaining = items.length;
   status.startedAt = new Date(now()).toISOString();
-  let analysed = 0, sinceSave = 0, next = 0, failStreak = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const c = items[next++];
+
+  // Cache reads run ahead of Plex: each item's read settles with the error code
+  // that stopped it (or null), and the analysis of that item waits for it
+  const readDone: Array<(code: string | null) => void> = [];
+  const readResult = items.map((_, i) => new Promise<string | null>((r) => { readDone[i] = r; }));
+  let nextRead = 0, nextAnalyse = 0;
+  let leadWaiters: Array<() => void> = [];
+  const wakeReaders = () => { const w = leadWaiters; leadWaiters = []; w.forEach((f) => f()); };
+  const reader = async () => {
+    while (nextRead < items.length) {
+      const i = nextRead++;
+      while (i - nextAnalyse >= lead) await new Promise<void>((r) => leadWaiters.push(r));
+      const c = items[i];
+      if (!c.file) { readDone[i](null); continue; }
+      await waitUntilQuiet();
+      try {
+        await warm(c.file);
+        readDone[i](null);
+      } catch (err: any) {
+        readDone[i](String(err?.code || "ERROR"));
+      }
+    }
+  };
+
+  let analysed = 0, sinceSave = 0, failStreak = 0;
+  const analyser = async () => {
+    while (nextAnalyse < items.length) {
+      const i = nextAnalyse++;
+      wakeReaders();
+      const c = items[i];
+      const readError = await readResult[i];
       await waitUntilQuiet();
       let ok = false;
-      try {
-        ok = await analyse(c.key);
-      } catch {
-        ok = false;
+      if (readError && isUnreadable({ code: readError })) {
+        // The file itself can't be read: Plex would only time out on it
+        if (c.file) await repair(c.file, readError).catch(() => false);
+      } else {
+        try {
+          ok = await analyse(c.key);
+        } catch {
+          ok = false;
+        }
       }
       status.remaining--;
       if (ok) {
@@ -222,8 +314,12 @@ export async function analysisPass(opts: {
       }
       if (++sinceSave >= 25) { save(progress); sinceSave = 0; }
     }
+    wakeReaders();
   };
-  await Promise.all(Array.from({ length: Math.max(1, opts.concurrency ?? ANALYZE_CONCURRENCY) }, worker));
+  await Promise.all([
+    ...Array.from({ length: Math.max(1, opts.warmConcurrency ?? ANALYZE_WARM_CONCURRENCY) }, reader),
+    ...Array.from({ length: Math.max(1, opts.concurrency ?? ANALYZE_CONCURRENCY) }, analyser),
+  ]);
   status.paused = null;
   save(progress);
   return analysed;
@@ -236,7 +332,7 @@ export function startAnalysisBackfill(mountsReady?: () => Promise<boolean>): voi
   if (started || !backfillEnabled() || !config.plexUrl || !config.plexToken) return;
   started = true;
   status.enabled = true;
-  console.log(`[${new Date().toISOString()}][analyse] analysing items Plex hasn't read yet, ${ANALYZE_CONCURRENCY} at a time, pausing while anyone watches`);
+  console.log(`[${new Date().toISOString()}][analyse] analysing items Plex hasn't read yet (cache reads ${ANALYZE_WARM_CONCURRENCY} at a time, Plex ${ANALYZE_CONCURRENCY}), pausing while anyone watches`);
   const loop = async () => {
     try {
       const n = await analysisPass({ mountsReady });
