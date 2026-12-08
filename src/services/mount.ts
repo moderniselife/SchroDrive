@@ -96,6 +96,8 @@ export function getRcloneLaunch(args: string[]): { args: string[]; detached: boo
 
 /** Foreground (RC-enabled) rclone processes, keyed by mount path. */
 const foregroundMounts = new Map<string, ReturnType<typeof spawn>>();
+/** When each foreground rclone was started, keyed by mount path. */
+const mountStartedAt = new Map<string, number>();
 
 function spawnProviderMount(args: string[]) {
   const launch = getRcloneLaunch(args);
@@ -103,8 +105,50 @@ function spawnProviderMount(args: string[]) {
   if (launch.detached) {
     child.unref();
     foregroundMounts.set(args[2], child); // args: mount <remote> <path> ...
+    mountStartedAt.set(args[2], Date.now());
   }
   return child;
+}
+
+/** How long a mount may take to appear before the health monitor treats it as failed. */
+export const MOUNT_STARTUP_GRACE_MS = Number(process.env.MOUNT_STARTUP_GRACE_MS) || 30 * 60_000;
+
+/**
+ * Whether a mount that isn't there yet is still starting rather than broken.
+ *
+ * Before it mounts, rclone reads the records of everything in its VFS cache.
+ * With a large cache on spinning disks that takes minutes, especially when the
+ * filesystem's own cache is cold. Remounting then kills rclone and starts the
+ * read from scratch, so a monitor that gives up after a few minutes keeps the
+ * mount down for good. While the process is alive, the path isn't a
+ * mountpoint yet and it started within the grace period, leave it alone.
+ */
+export function mountStillStarting(opts: {
+  mounted: boolean;
+  alive: boolean;
+  startedAt?: number;
+  now?: number;
+  graceMs?: number;
+}): boolean {
+  const { mounted, alive, startedAt, now = Date.now(), graceMs = MOUNT_STARTUP_GRACE_MS } = opts;
+  return !mounted && alive && startedAt !== undefined && now - startedAt < graceMs;
+}
+
+function foregroundMountStarting(mountPath: string): { starting: boolean; minutes: number } {
+  const child = foregroundMounts.get(mountPath);
+  const startedAt = mountStartedAt.get(mountPath);
+  if (!child || process.platform !== "linux") return { starting: false, minutes: 0 };
+  let mounted = true;
+  try {
+    mounted = isMountpoint(mountPath, fs.readFileSync("/proc/self/mountinfo", "utf8"));
+  } catch {
+    return { starting: false, minutes: 0 };
+  }
+  const alive = child.exitCode === null && child.signalCode === null;
+  return {
+    starting: mountStillStarting({ mounted, alive, startedAt }),
+    minutes: startedAt ? Math.round((Date.now() - startedAt) / 60_000) : 0,
+  };
 }
 
 /** Asks a mount's rclone (by RC name and port) to re-read one folder. */
@@ -1815,6 +1859,21 @@ function startMountHealthMonitor(
         console.warn(
           `[${new Date().toISOString()}][mount-health] ${m.remote} mount at ${m.path} inaccessible: ${e?.message}`
         );
+      }
+
+      // rclone that hasn't mounted yet but is alive is still loading its
+      // cache: don't count it, or the remount restarts that load forever
+      if (mountInaccessible) {
+        const start = foregroundMountStarting(m.path);
+        if (start.starting) {
+          allHealthy = false;
+          plexHealReason = plexHealReason ?? `${m.remote} mounted`;
+          failureCounts[m.remote] = 0;
+          console.log(
+            `[${new Date().toISOString()}][mount-health] ${m.remote} still starting (rclone is loading its cache, ${start.minutes} min so far) — not counting as a failure`
+          );
+          continue;
+        }
       }
 
       // 3. Update failure counter — only on mount inaccessibility
