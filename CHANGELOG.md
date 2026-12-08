@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.14.6] - 2026-12-08
+*Status: the analysis backfill keeps going when Plex is busy*
+
+### Fixed 🐛
+- **The analysis backfill paused for 15 minutes when Plex was just busy** (`src/services/analysisBackfill.ts`): Plex analyses one file at a time, its own new additions included, so a request can sit in its queue longer than the backfill waits. Those counted as failures, and ten in a row paused the pass for 15 minutes (twice in its first 20 minutes on a 427k-file library). A request still queued in Plex now counts as queued, not failed, and is asked again the next day. Real failures are logged with their reason (the first 20, then every 100th) and shown as `lastError` in `/api/playback`; a run of ten pauses 15 minutes only when a mount is down, otherwise one minute
+
 ### Version [0.14.5] - 2026-12-08
 *Status: the analysis backfill is about ten times faster*
 

@@ -34,6 +34,15 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.14.6',
+    date: '2026-12-08',
+    emoji: '🧭',
+    tagline: 'the analysis backfill keeps going when Plex is busy',
+    changes: [
+      { category: 'Fixed', text: 'Requests still queued in Plex count as queued, not failed, so a busy Plex no longer pauses the backfill for 15 minutes; failures are logged with their reason' },
+    ],
+  },
+  {
     version: 'v0.14.5',
     date: '2026-12-08',
     emoji: '⚡',
