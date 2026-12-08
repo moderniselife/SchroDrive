@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.14.8] - 2026-12-09
+*Status: Tachyon file events can go through NATS*
+
+### Added ✨
+- **NATS JetStream for Tachyon file events** (`src/services/tachyonEvents.ts`): with `TACHYON_NATS_URL` set, the same `added`/`removed` file events are published to JetStream on `tachyon.files.schrodrive`, so events sent while Tachyon is restarting are delivered when it is back. Optional and independent of the webhook (`TACHYON_EVENTS_URL`); off unless set, and nothing else in SchroDrive changes. Uses the `nats` client, loaded only when the URL is set
+
 ### Version [0.14.7] - 2026-12-08
 *Status: new debrid files reach Tachyon in seconds*
 

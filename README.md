@@ -903,6 +903,7 @@ labels:
 | `PLEX_ANALYZE_CONCURRENCY` | `2` | Items the analysis backfill keeps Plex working on at once |
 | `PLEX_ANALYZE_WARM_CONCURRENCY` | `4` | Files the analysis backfill reads ahead into the cache at once (the start, middle and end Plex's analysis needs), so Plex analyses each from local disk in 2–5 s instead of 20–30 s |
 | `TACHYON_EVENTS_URL` | _(unset)_ | Tachyon's events endpoint (e.g. `http://127.0.0.1:8790/api/v1/events`); when set, files of torrents added to or removed from a provider are posted there so Tachyon picks them up in seconds |
+| `TACHYON_NATS_URL` | _(unset)_ | Optional: also publish those file events to NATS JetStream (e.g. `nats://127.0.0.1:4222`) on `tachyon.files.schrodrive`, so they wait for Tachyon while it is down. Tachyon creates the stream; use either this or `TACHYON_EVENTS_URL`, or both |
 | `TACHYON_INGEST_KEY` | _(unset)_ | Sent as `X-Tachyon-Key` with those events (needed unless Tachyon runs on the same host network) |
 | `MOUNT_STARTUP_GRACE_MS` | `1800000` | How long a mount whose rclone is running may take to appear (it reads its cache records first) before the health monitor restarts it |
 | `CACHE_SPOT_CHECKS` | `5` | Random titles per library the warm-up test-reads each pass; a file that can't be read gets its folder rescanned by Plex so it shows as unavailable (or its replacement appears) instead of failing on Play. `0` turns it off |

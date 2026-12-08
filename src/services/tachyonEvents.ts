@@ -8,6 +8,11 @@
  * Tachyon's `path_map` maps each provider prefix to one of its sources.
  * Disabled when the URL is unset. Failures are retried a few times, then dropped:
  * Tachyon's scheduled re-sync catches anything missed.
+ *
+ * Optionally (`TACHYON_NATS_URL`, e.g. `nats://127.0.0.1:4222`) the same events are also published to
+ * NATS JetStream on `tachyon.files.schrodrive`, where they wait for Tachyon even while it is down.
+ * Tachyon creates the stream; until it has, publishes fail and are retried like webhook posts.
+ * Either, both or neither can be on; none of this changes anything else SchroDrive does.
  */
 import axios from "axios";
 
@@ -82,7 +87,51 @@ export class TachyonEventSink {
   }
 }
 
-export const tachyonEvents = new TachyonEventSink(process.env.TACHYON_EVENTS_URL || "", process.env.TACHYON_INGEST_KEY || "");
+export const NATS_SUBJECT = "tachyon.files.schrodrive";
+
+type Publish = (subject: string, data: Uint8Array) => Promise<unknown>;
+
+/** A `post` for TachyonEventSink that publishes each event to JetStream instead of HTTP. */
+export function natsPost(url: string, connect: (url: string) => Promise<Publish> = connectJetStream): (u: string, body: unknown) => Promise<unknown> {
+  let publish: Promise<Publish> | null = null;
+  const enc = new TextEncoder();
+  return async (_u, body) => {
+    if (!publish) publish = connect(url);
+    let p: Publish;
+    try {
+      p = await publish;
+    } catch (err) {
+      publish = null; // reconnect on the next flush
+      throw err;
+    }
+    const events = (body as { events: TachyonEvent[] }).events;
+    for (const e of events) await p(NATS_SUBJECT, enc.encode(JSON.stringify(e)));
+  };
+}
+
+async function connectJetStream(url: string): Promise<Publish> {
+  const { connect } = await import("nats");
+  const nc = await connect({ servers: url, name: "schrodrive", maxReconnectAttempts: -1 });
+  const js = nc.jetstream();
+  return (subject, data) => js.publish(subject, data);
+}
+
+/** Fans events out to every enabled sink. */
+export class TachyonEventFanout {
+  constructor(readonly sinks: TachyonEventSink[]) {}
+  get enabled(): boolean {
+    return this.sinks.some((s) => s.enabled);
+  }
+  push(...events: TachyonEvent[]): void {
+    for (const s of this.sinks) s.push(...events);
+  }
+}
+
+const natsUrl = process.env.TACHYON_NATS_URL || "";
+export const tachyonEvents = new TachyonEventFanout([
+  new TachyonEventSink(process.env.TACHYON_EVENTS_URL || "", process.env.TACHYON_INGEST_KEY || ""),
+  new TachyonEventSink(natsUrl, "", natsPost(natsUrl)),
+]);
 
 /** `/realdebrid/movies/<torrent>/<file>` for a bridge file. */
 export function bridgeEventPath(provider: string, category: string, torrent: string, relativeFile: string): string {

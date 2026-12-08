@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { TachyonEventSink, bridgeEventPath } from "../../../src/services/tachyonEvents";
+import { NATS_SUBJECT, TachyonEventFanout, TachyonEventSink, bridgeEventPath, natsPost } from "../../../src/services/tachyonEvents";
 
 describe("tachyon events", () => {
   it("builds provider-rooted paths", () => {
@@ -39,5 +39,34 @@ describe("tachyon events", () => {
     for (let i = 0; i < 5; i++) await sink.flush();
     expect(sink.pending).toBe(0);
     expect(sink.dropped).toBe(1);
+  });
+
+  it("publishes each event to JetStream when NATS is on, reconnecting after a failure", async () => {
+    const got: Array<{ subject: string; event: any }> = [];
+    let connects = 0;
+    const post = natsPost("nats://n:4222", async () => {
+      if (connects++ === 0) throw new Error("no server");
+      return async (subject, data) => got.push({ subject, event: JSON.parse(new TextDecoder().decode(data)) });
+    });
+    const sink = new TachyonEventSink("nats://n:4222", "", post);
+    sink.push({ event: "added", path: "/realdebrid/movies/F/F.mkv", size: 5 });
+    await sink.flush();
+    expect(sink.pending).toBe(1);
+    await sink.flush();
+    expect(sink.pending).toBe(0);
+    expect(connects).toBe(2);
+    expect(got).toEqual([{ subject: NATS_SUBJECT, event: { event: "added", path: "/realdebrid/movies/F/F.mkv", size: 5 } }]);
+  });
+
+  it("fans out to every enabled sink and is off when none are", async () => {
+    const a: unknown[] = [];
+    const on = new TachyonEventSink("http://t", "", async (_u, b) => a.push(b));
+    const off = new TachyonEventSink("", "", async () => { throw new Error("never"); });
+    const fan = new TachyonEventFanout([on, off]);
+    expect(fan.enabled).toBe(true);
+    fan.push({ event: "removed", path: "/x" });
+    expect(on.pending).toBe(1);
+    expect(off.pending).toBe(0);
+    expect(new TachyonEventFanout([off]).enabled).toBe(false);
   });
 });
