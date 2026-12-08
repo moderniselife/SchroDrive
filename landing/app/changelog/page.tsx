@@ -34,6 +34,15 @@ type Product = 'core' | 'media-manager';
 
 const coreChangelog: VersionEntry[] = [
   {
+    version: 'v0.14.3',
+    date: '2026-12-08',
+    emoji: '🏎️',
+    tagline: 'browsing a busy WebDAV library is fast again',
+    changes: [
+      { category: 'Fixed', text: 'Removed the 8-connection cap on WebDAV mounts: it made folder lookups wait 15–37 s behind open streams. Retrying refused requests keeps busy servers from causing "not found"' },
+    ],
+  },
+  {
     version: 'v0.14.2',
     date: '2026-12-08',
     emoji: '🚦',
