@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.14.5] - 2026-12-08
+*Status: the analysis backfill is about ten times faster*
+
+### Changed ⚡
+- **SchroDrive does the slow part of Plex's analysis** (`src/services/analysisBackfill.ts`): Plex analyses one file at a time and kills an analysis after 30 seconds. On a WebDAV source answering in 2–9 s per read, analyses took 20–30 s each and many were killed, which is how 216,000 items were never analysed. Mapping rclone's cache after a cold analysis showed exactly what Plex reads: the first 32 MB, a stretch around the middle (it seeks to half the running time) and the end. SchroDrive now reads those three parts into the cache in parallel, several files at once and a few dozen ahead of Plex (`PLEX_ANALYZE_WARM_CONCURRENCY`, default 4), so Plex analyses from local disk: 2–5 s per file instead of 20–30 s, and none killed. Files that can't be read are sent to Plex to rescan instead of being analysed. Pauses when the cache disk is low
+
 ### Version [0.14.4] - 2026-12-08
 *Status: titles Plex never analysed start faster, and a slow-starting mount isn't killed*
 

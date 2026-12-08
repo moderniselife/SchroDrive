@@ -901,6 +901,7 @@ labels:
 | `PREWARM_CONCURRENCY` | `2` | Files pre-warmed at once; pre-warm pauses while anyone is watching |
 | `PLEX_ANALYZE_BACKFILL` | `on` | Asks Plex to analyse every movie and episode it never read (no running time or codecs), so they start without Plex analysing them on Play first, show their running time and can be scheduled by Tunarr. Episodes of watched shows first, then movies, then the rest; pauses while anyone is watching, while Plex scans and while a mount is down. `off` turns it off |
 | `PLEX_ANALYZE_CONCURRENCY` | `2` | Items the analysis backfill keeps Plex working on at once |
+| `PLEX_ANALYZE_WARM_CONCURRENCY` | `4` | Files the analysis backfill reads ahead into the cache at once (the start, middle and end Plex's analysis needs), so Plex analyses each from local disk in 2–5 s instead of 20–30 s |
 | `MOUNT_STARTUP_GRACE_MS` | `1800000` | How long a mount whose rclone is running may take to appear (it reads its cache records first) before the health monitor restarts it |
 | `CACHE_SPOT_CHECKS` | `5` | Random titles per library the warm-up test-reads each pass; a file that can't be read gets its folder rescanned by Plex so it shows as unavailable (or its replacement appears) instead of failing on Play. `0` turns it off |
 | `CACHE_WARM_ENABLED` | `true` | Pre-read the start and end of what Plex shows in On Deck and Recently Added, so those titles start instantly (needs `PLEX_URL`, `PLEX_TOKEN` and a VFS cache) |
