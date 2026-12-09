@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.14.9] - 2026-12-10
+*Status: the analysis backfill stops reading when Plex is gone*
+
+### Fixed 🐛
+- **The analysis backfill kept reading files while Plex was down** (`src/services/analysisBackfill.ts`): it reads the parts of each file Plex's analysis needs into rclone's cache before asking Plex to analyse it. With Plex stopped (or retired in favour of another server) every request failed, but the reads went on: about 100 MB per file pulled through the mounts for nothing, and every file marked as failed for a day. The backfill now waits while Plex isn't answering (`paused: "plex"` in `/api/playback`), and a refused connection no longer counts against the file. Nothing changes while Plex is up
+
 ### Version [0.14.8] - 2026-12-09
 *Status: Tachyon file events can go through NATS*
 
