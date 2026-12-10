@@ -1053,6 +1053,7 @@ deletion transition.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `ENABLE_REPAIR` | `true` | Enable torrent repair (same-provider + cross-provider) |
+| `BRIDGE_DEAD_REPAIR` | `false` | Also repair torrents the WebDAV bridge finds dead (re-add, then the same magnet on another provider) before searching for a replacement |
 | `REPAIR_MAX_ATTEMPTS` | `3` | Max repair attempts per torrent before giving up |
 | `PREEMPTIVE_REPAIR` | `true` | Detect and repair stalling torrents before they die |
 | `PREEMPTIVE_REPAIR_STALL_MIN` | `30` | Minutes of stalling before pre-emptive repair triggers |

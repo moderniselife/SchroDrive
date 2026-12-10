@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.15.0] - 2026-12-10
+*Status: dead torrents the bridge finds can be repaired, and season packs are found again*
+
+### Added ✨
+- **`BRIDGE_DEAD_REPAIR`** (`src/services/deadScanner.ts`, off by default): torrents the WebDAV bridge flags dead (every file failing to resolve, as when Real-Debrid drops a cached torrent) get the same repair provider-dead torrents already get, before a different release is searched for: re-added on the same provider (`REPAIR_MAX_ATTEMPTS` tries), then the same magnet added to another provider (TorBox can serve a hash Real-Debrid refuses or answers 451 for). A moved torrent's dead copy is deleted; its name is not blacklisted, since the new copy shares it. Needs `ENABLE_REPAIR` (on by default). With it off nothing changes
+
+### Fixed 🐛
+- **Replacements for season packs found nothing** (`searchQueriesFor`): names like `The.Big.Bang.Theory.SEASON.11.S11.COMPLETE.720p…` or `F Is for Family (2015) Season 1-5 S01-S05 + Extras` were searched as written and matched no release. The scanner now also tries the way indexers name them (`The Big Bang Theory S11`, `F Is for Family S01-S05`, `F Is for Family complete series`), in that order, stopping at the first that has a usable result. A name with nothing to simplify is searched as before
+
 ### Version [0.14.9] - 2026-12-10
 *Status: the analysis backfill stops reading when Plex is gone*
 
