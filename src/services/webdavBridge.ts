@@ -45,7 +45,7 @@ import { UnplayableTorrentError, TransientResolutionError, isTransientResolution
 import {
   classifyTorrent,
   isMediaView,
-  MEDIA_VIEWS,
+  mediaViews,
   onlyBiggestFile,
   type MediaCategory,
   type MediaView,
@@ -1388,7 +1388,7 @@ export class WebDAVBridge {
 
       // If depth > 0, include category directories
       if (depth !== "0") {
-        for (const view of MEDIA_VIEWS) {
+        for (const view of mediaViews()) {
           const href = `/${encodeURIComponent(view)}/`;
           responses.push(buildCollectionResponse(href, view, folderModified(this.filterDirectoriesByView(allDirs, view), this.listingChangedAt)));
         }
