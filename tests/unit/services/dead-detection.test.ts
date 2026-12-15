@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { WebDAVBridge } from '../../../src/services/webdavBridge';
-import { addMagnetOnce, scanBridgeDead } from '../../../src/services/deadScanner';
+import { addMagnetOnce, scanBridgeDead, searchQueriesFor } from '../../../src/services/deadScanner';
+import { config } from '../../../src/core/config';
 import { getActiveBridges } from '../../../src/services/mount';
 import { registry } from '../../../src/providers';
 import { getAllDeadTorrents, upsertDeadTorrent } from '../../../src/core/db';
@@ -89,4 +90,62 @@ describe('addMagnetOnce', () => {
     await addMagnetOnce(provider, `magnet:?xt=urn:btih:${'c'.repeat(40)}`);
     expect(added).toHaveLength(1);
   });
+});
+
+describe('replacement search queries', () => {
+  test('season packs are searched the way indexers name them', () => {
+    expect(searchQueriesFor('The.Big.Bang.Theory.SEASON.11.S11.COMPLETE.720p.WEB.2CH.x265.HEVC-PSA')).toContain('The Big Bang Theory S11');
+    const family = searchQueriesFor('F Is for Family (2015) Season 1-5 S01-S05 + Extras (1080p Mixed x265 HEVC 10bit EAC3 5.1 t3nzin)');
+    expect(family).toContain('F Is for Family S01-S05');
+    expect(family).toContain('F Is for Family complete series');
+    // a plain one is left as it was
+    expect(searchQueriesFor('Arrested.Development.S05.1080p.NF.WEB.DD5.1.x264-NTb[rartv]')).toEqual(['Arrested Development S05']);
+    expect(searchQueriesFor('a'.repeat(40))).toEqual([]);
+  });
+});
+
+describe('bridge-dead repair (BRIDGE_DEAD_REPAIR)', () => {
+  const hash = 'd'.repeat(40);
+  const setup = (repair: () => Promise<boolean>) => {
+    const deleted: string[] = [];
+    const cleared: string[] = [];
+    const saved = { del: alldebrid.deleteTorrent, hash: alldebrid.getInfoHash, repair: alldebrid.repairTorrent };
+    alldebrid.deleteTorrent = async (id: string) => { deleted.push(id); };
+    alldebrid.getInfoHash = async () => hash;
+    alldebrid.repairTorrent = repair;
+    getActiveBridges().set('alldebrid', {
+      getDeadTorrents: () => new Map([['t1', { name: 'Show.S01.1080p.WEB-GRP', failureCount: 10 }]]),
+      clearDeadTorrent: (id: string) => cleared.push(id),
+    } as any);
+    return {
+      deleted, cleared, restore: () => {
+        alldebrid.deleteTorrent = saved.del; alldebrid.getInfoHash = saved.hash; alldebrid.repairTorrent = saved.repair;
+        getActiveBridges().delete('alldebrid');
+      },
+    };
+  };
+
+  test('off by default: no repair is tried', async () => {
+    let tried = 0;
+    const t = setup(async () => { tried++; return true; });
+    const before = config.bridgeDeadRepair;
+    (config as any).bridgeDeadRepair = false;
+    try {
+      const summary = await scanBridgeDead();
+      expect(tried).toBe(0);
+      expect(summary.repaired).toBe(0);
+    } finally { (config as any).bridgeDeadRepair = before; t.restore(); }
+  }, 20000);
+
+  test('on: a torrent the provider repairs is kept and cleared', async () => {
+    const t = setup(async () => true);
+    const before = config.bridgeDeadRepair;
+    (config as any).bridgeDeadRepair = true;
+    try {
+      const summary = await scanBridgeDead();
+      expect(summary.repaired).toBe(1);
+      expect(t.deleted).toEqual([]);
+      expect(t.cleared).toEqual(['t1']);
+    } finally { (config as any).bridgeDeadRepair = before; t.restore(); }
+  }, 20000);
 });

@@ -31,6 +31,7 @@ import { sleep, nonOverlapping } from "../core/utils";
 import { requestPlexHeal, checkPlexLibrarySettings } from "./plexHeal";
 import { cancelPlexScans } from "../integrations/plex";
 import { rescanLocalFolder } from "./plexRepair";
+import { mediaViews } from "../core/mediaClassifier";
 import { startWebdavRefresher, type RefreshTarget } from "./webdavRefresher";
 
 // ===========================================================================
@@ -628,7 +629,9 @@ export async function refreshRcloneVfs(providerName: string): Promise<boolean> {
   const rc = getProviderRcloneRcRequest(providerName);
   if (!rc) return false;
   let refreshed = false;
-  for (const dir of ["/", "/__all__", "/movies", "/shows", "/anime"]) {
+  // the extra views (music, audiobooks, books) only when they're on
+  const extra = mediaViews().filter((v) => !["__all__", "movies", "shows", "anime"].includes(v));
+  for (const dir of ["/", "/__all__", "/movies", "/shows", "/anime", ...extra.map((v) => `/${v}`)]) {
     try {
       const response = await fetch(rc.url, {
         method: "POST",
@@ -1252,7 +1255,7 @@ export async function mountVirtualDrive(): Promise<void> {
         await refreshRcloneVfs(providerName).catch(() => false);
         // Torrents were added or removed: have Plex look at this provider's
         // folders now rather than at its next periodic scan
-        for (const view of ["movies", "shows", "anime"]) {
+        for (const view of ["movies", "shows", "anime", ...mediaViews().filter((v) => !["__all__", "movies", "shows", "anime"].includes(v))]) {
           void rescanLocalFolder(path.join(config.mountBase, providerName, view), `${providerName} torrents changed`);
         }
       }, 5000);

@@ -886,6 +886,7 @@ labels:
 | `RCLONE_PATH` | `rclone` | Path to rclone binary |
 | `MOUNT_RCLONE_RC_PORT` | `5572` | Local rclone RC base port for targeted mount-cache refresh; set to `0` to disable |
 | `MOUNT_ALLOW_OTHER` | `true` | Allow other users to access mount |
+| `MEDIA_EXTRA_VIEWS` | `false` | Give music, audiobooks and e-books views of their own (`/music`, `/audiobooks`, `/books`) instead of sorting them into `/movies`. Turn on when your media server requests music or books (Tachyon does) |
 | `MOUNT_UID` / `PUID` | — | UID for mounted files |
 | `MOUNT_GID` / `PGID` | — | GID for mounted files |
 | `MOUNT_DIR_PERMS` | — | Directory permissions |
@@ -902,6 +903,9 @@ labels:
 | `PLEX_ANALYZE_BACKFILL` | `on` | Asks Plex to analyse every movie and episode it never read (no running time or codecs), so they start without Plex analysing them on Play first, show their running time and can be scheduled by Tunarr. Episodes of watched shows first, then movies, then the rest; pauses while anyone is watching, while Plex scans and while a mount is down. `off` turns it off |
 | `PLEX_ANALYZE_CONCURRENCY` | `2` | Items the analysis backfill keeps Plex working on at once |
 | `PLEX_ANALYZE_WARM_CONCURRENCY` | `4` | Files the analysis backfill reads ahead into the cache at once (the start, middle and end Plex's analysis needs), so Plex analyses each from local disk in 2–5 s instead of 20–30 s |
+| `TACHYON_EVENTS_URL` | _(unset)_ | Tachyon's events endpoint (e.g. `http://127.0.0.1:8790/api/v1/events`); when set, files of torrents added to or removed from a provider are posted there so Tachyon picks them up in seconds |
+| `TACHYON_NATS_URL` | _(unset)_ | Optional: also publish those file events to NATS JetStream (e.g. `nats://127.0.0.1:4222`) on `tachyon.files.schrodrive`, so they wait for Tachyon while it is down. Tachyon creates the stream; use either this or `TACHYON_EVENTS_URL`, or both |
+| `TACHYON_INGEST_KEY` | _(unset)_ | Sent as `X-Tachyon-Key` with those events (needed unless Tachyon runs on the same host network) |
 | `MOUNT_STARTUP_GRACE_MS` | `1800000` | How long a mount whose rclone is running may take to appear (it reads its cache records first) before the health monitor restarts it |
 | `CACHE_SPOT_CHECKS` | `5` | Random titles per library the warm-up test-reads each pass; a file that can't be read gets its folder rescanned by Plex so it shows as unavailable (or its replacement appears) instead of failing on Play. `0` turns it off |
 | `CACHE_WARM_ENABLED` | `true` | Pre-read the start and end of what Plex shows in On Deck and Recently Added, so those titles start instantly (needs `PLEX_URL`, `PLEX_TOKEN` and a VFS cache) |
@@ -1050,6 +1054,7 @@ deletion transition.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `ENABLE_REPAIR` | `true` | Enable torrent repair (same-provider + cross-provider) |
+| `BRIDGE_DEAD_REPAIR` | `false` | Also repair torrents the WebDAV bridge finds dead (re-add, then the same magnet on another provider) before searching for a replacement |
 | `REPAIR_MAX_ATTEMPTS` | `3` | Max repair attempts per torrent before giving up |
 | `PREEMPTIVE_REPAIR` | `true` | Detect and repair stalling torrents before they die |
 | `PREEMPTIVE_REPAIR_STALL_MIN` | `30` | Minutes of stalling before pre-emptive repair triggers |

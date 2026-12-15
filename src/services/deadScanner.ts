@@ -124,6 +124,33 @@ export async function addMagnetOnce(
 }
 
 /**
+ * Search queries for a torrent name, most specific first. Season packs are written many ways
+ * ("SEASON 11 S11 COMPLETE", "Season 1-5 S01-S05 + Extras"); indexers match "Show S11" best.
+ *
+ *   "The.Big.Bang.Theory.SEASON.11.S11.COMPLETE.720p…" → ["The Big Bang Theory SEASON 11 S11 COMPLETE", "The Big Bang Theory S11"]
+ *   "F Is for Family (2015) Season 1-5 S01-S05 + Extras (1080p…)" → […, "F Is for Family S01-S05", "F Is for Family complete series"]
+ */
+export function searchQueriesFor(raw: string): string[] {
+  const first = cleanTorrentTitle(raw);
+  if (!first) return [];
+  const out = [first];
+  const words = first.replace(/\+\s*extras?/ig, ' ').replace(/\bcomplete\b/ig, ' ').replace(/\s+/g, ' ').trim();
+  // The show: everything before the first season marker
+  const show = words.split(/\s+(?:S\d{1,2}\b|season\s+\d)/i)[0].trim();
+  const range = words.match(/\bS(\d{1,2})\s*-\s*S(\d{1,2})\b/i) || words.match(/\bseasons?\s+(\d{1,2})\s*-\s*(\d{1,2})\b/i);
+  const single = words.match(/\bS(\d{1,2})\b(?!\s*-\s*S?\d)/i) || words.match(/\bseason\s+(\d{1,2})\b(?!\s*-)/i);
+  const pad = (n: string) => n.padStart(2, '0');
+  if (show && show !== words) {
+    if (range) {
+      out.push(`${show} S${pad(range[1])}-S${pad(range[2])}`, `${show} complete series`);
+    } else if (single) {
+      out.push(`${show} S${pad(single[1])}`);
+    }
+  }
+  return [...new Set(out.filter(q => q.length > 2))];
+}
+
+/**
  * Attempts to re-add a dead torrent by searching the indexer and
  * adding the magnet to all configured providers.
  *
@@ -140,40 +167,51 @@ async function tryReaddViaIndexer(
   excludeProvider?: string,
   excludeHashes?: Set<string>,
 ): Promise<boolean> {
-  // Clean the torrent name into a searchable query
-  const searchTitle = cleanTorrentTitle(rawTitle);
-  if (!searchTitle) {
+  // Clean the torrent name into searchable queries, most specific first
+  const queries = searchQueriesFor(rawTitle);
+  if (queries.length === 0) {
     console.warn(`[${new Date().toISOString()}][dead-scan] unsearchable title (raw hash or garbage)`, { rawTitle });
     return false;
   }
 
-  console.log(`[${new Date().toISOString()}][dead-scan] searching for replacement: "${searchTitle}" (from: "${rawTitle}", excluding ${excludeHashes?.size || 0} hash(es))`);
-  const results = await searchIndexer(searchTitle);
-
-  // Filter out blacklisted results AND results with excluded hashes
-  const filteredResults = results.filter((r: any) => {
-    const resultTitle = r?.title || r?.name || '';
-
-    // Check blacklist (name-based)
-    if (isBlacklisted(resultTitle)) return false;
-
-    // Check infohash exclusion (exact match)
-    if (excludeHashes && excludeHashes.size > 0) {
-      const resultHash = extractHashFromResult(r);
-      if (resultHash && excludeHashes.has(resultHash)) {
-        console.log(`[${new Date().toISOString()}][dead-scan] skipping result with matching hash: ${resultTitle} (${resultHash})`);
-        return false;
-      }
-    }
-
-    return true;
-  });
+  let searchTitle = queries[0];
+  let results: any[] = [];
+  let filteredResults: any[] = [];
+  for (const q of queries) {
+    searchTitle = q;
+    console.log(`[${new Date().toISOString()}][dead-scan] searching for replacement: "${searchTitle}" (from: "${rawTitle}", excluding ${excludeHashes?.size || 0} hash(es))`);
+    results = await searchIndexer(searchTitle);
+    filteredResults = results.filter((r: any) => viable(r, excludeHashes));
+    if (filteredResults.length > 0) break;
+  }
 
   if (filteredResults.length === 0) {
     console.warn(`[${new Date().toISOString()}][dead-scan] no viable results for "${searchTitle}" (${results.length} total, all blacklisted or hash-excluded)`);
     return false;
   }
+  return addBest(filteredResults, searchTitle, excludeProvider, excludeHashes);
+}
 
+/** Not blacklisted and not the dead torrent itself. */
+function viable(r: any, excludeHashes?: Set<string>): boolean {
+  const resultTitle = r?.title || r?.name || '';
+
+  // Check blacklist (name-based)
+  if (isBlacklisted(resultTitle)) return false;
+
+  // Check infohash exclusion (exact match)
+  if (excludeHashes && excludeHashes.size > 0) {
+    const resultHash = extractHashFromResult(r);
+    if (resultHash && excludeHashes.has(resultHash)) {
+      console.log(`[${new Date().toISOString()}][dead-scan] skipping result with matching hash: ${resultTitle} (${resultHash})`);
+      return false;
+    }
+  }
+
+  return true;
+}
+
+async function addBest(filteredResults: any[], searchTitle: string, excludeProvider?: string, excludeHashes?: Set<string>): Promise<boolean> {
   const best = pickBestResult(filteredResults);
   let magnet = getMagnet(best);
   if (!magnet) {
@@ -404,7 +442,7 @@ async function scanProviderDead(): Promise<Record<string, any>> {
  * 3. Only if a replacement was added: deletes and blacklists the original
  */
 export async function scanBridgeDead(): Promise<Record<string, any>> {
-  const summary: Record<string, any> = { processed: 0, deleted: 0, replaced: 0 };
+  const summary: Record<string, any> = { processed: 0, deleted: 0, replaced: 0, repaired: 0, crossRepaired: 0 };
   const bridges = getActiveBridges();
 
   for (const [providerName, bridge] of bridges) {
@@ -449,6 +487,52 @@ export async function scanBridgeDead(): Promise<Record<string, any>> {
         console.warn(`[${new Date().toISOString()}][dead-scan] no info hash, keeping torrent`, { name: info.name, id: torrentId });
         bridge.clearDeadTorrent(torrentId);
         continue;
+      }
+
+      // With BRIDGE_DEAD_REPAIR: the same repair provider-dead torrents get, before searching
+      // for a different release. A torrent the debrid lost often comes back when its magnet is
+      // added again, and another provider may still have the very same files.
+      if (config.enableRepair && config.bridgeDeadRepair) {
+        const hash = [...excludeHashes][0];
+        const key = `${providerName}:${hash}`;
+        if (provider.repairTorrent && !repairedOnce.has(key)) {
+          let repaired = false;
+          for (let i = 0; i < config.repairMaxAttempts && !repaired; i++) {
+            try { repaired = await provider.repairTorrent(torrentId); } catch (e: any) {
+              console.warn(`[${new Date().toISOString()}][dead-scan] bridge-dead repair attempt ${i + 1} failed`, { name: info.name, err: e?.message });
+            }
+          }
+          if (repaired) {
+            repairedOnce.add(key);
+            bridge.clearDeadTorrent(torrentId);
+            summary.repaired++;
+            console.log(`[${new Date().toISOString()}][dead-scan] repaired bridge-dead torrent on ${providerName}`, { name: info.name });
+            continue;
+          }
+        }
+        // The same magnet on another provider (Real-Debrid refusing it, or answering 451, is
+        // no reason TorBox can't serve it)
+        const magnet = `magnet:?xt=urn:btih:${hash.toUpperCase()}`;
+        let moved = false;
+        for (const other of registry.enabled().filter(p => p.id !== provider.id)) {
+          try {
+            await addMagnetOnce(other, magnet, info.name);
+            moved = true;
+            summary.crossRepaired++;
+            console.log(`[${new Date().toISOString()}][dead-scan] bridge-dead torrent moved: ${providerName} → ${other.id}`, { name: info.name });
+            break;
+          } catch (e: any) {
+            console.warn(`[${new Date().toISOString()}][dead-scan] cross-provider add to ${other.id} failed`, { name: info.name, err: e?.message });
+          }
+        }
+        if (moved) {
+          bridge.clearDeadTorrent(torrentId);
+          // The dead copy goes; the name is not blacklisted (the new copy has the same one)
+          try { await provider.deleteTorrent(torrentId); summary.deleted++; } catch (e: any) {
+            console.warn(`[${new Date().toISOString()}][dead-scan] failed to delete bridge-dead ${torrentId} from ${providerName}`, { err: e?.message });
+          }
+          continue;
+        }
       }
 
       // 1. Add a replacement first. The original stays until one exists.

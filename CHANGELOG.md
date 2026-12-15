@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.15.0] - 2026-12-10
+*Status: dead torrents the bridge finds can be repaired, and season packs are found again*
+
+### Added ✨
+- **`BRIDGE_DEAD_REPAIR`** (`src/services/deadScanner.ts`, off by default): torrents the WebDAV bridge flags dead (every file failing to resolve, as when Real-Debrid drops a cached torrent) get the same repair provider-dead torrents already get, before a different release is searched for: re-added on the same provider (`REPAIR_MAX_ATTEMPTS` tries), then the same magnet added to another provider (TorBox can serve a hash Real-Debrid refuses or answers 451 for). A moved torrent's dead copy is deleted; its name is not blacklisted, since the new copy shares it. Needs `ENABLE_REPAIR` (on by default). With it off nothing changes
+
+### Fixed 🐛
+- **Replacements for season packs found nothing** (`searchQueriesFor`): names like `The.Big.Bang.Theory.SEASON.11.S11.COMPLETE.720p…` or `F Is for Family (2015) Season 1-5 S01-S05 + Extras` were searched as written and matched no release. The scanner now also tries the way indexers name them (`The Big Bang Theory S11`, `F Is for Family S01-S05`, `F Is for Family complete series`), in that order, stopping at the first that has a usable result. A name with nothing to simplify is searched as before
+
+### Version [0.14.9] - 2026-12-10
+*Status: the analysis backfill stops reading when Plex is gone*
+
+### Fixed 🐛
+- **The analysis backfill kept reading files while Plex was down** (`src/services/analysisBackfill.ts`): it reads the parts of each file Plex's analysis needs into rclone's cache before asking Plex to analyse it. With Plex stopped (or retired in favour of another server) every request failed, but the reads went on: about 100 MB per file pulled through the mounts for nothing, and every file marked as failed for a day. The backfill now waits while Plex isn't answering (`paused: "plex"` in `/api/playback`), and a refused connection no longer counts against the file. Nothing changes while Plex is up
+
+### Version [0.14.8] - 2026-12-09
+*Status: Tachyon file events can go through NATS*
+
+### Added ✨
+- **NATS JetStream for Tachyon file events** (`src/services/tachyonEvents.ts`): with `TACHYON_NATS_URL` set, the same `added`/`removed` file events are published to JetStream on `tachyon.files.schrodrive`, so events sent while Tachyon is restarting are delivered when it is back. Optional and independent of the webhook (`TACHYON_EVENTS_URL`); off unless set, and nothing else in SchroDrive changes. Uses the `nats` client, loaded only when the URL is set
+
+### Version [0.14.7] - 2026-12-08
+*Status: new debrid files reach Tachyon in seconds*
+
+### Added ✨
+- **File events for Tachyon** (`src/services/tachyonEvents.ts`, `src/services/webdavBridge.ts`): when a provider's listing gains or loses torrents, SchroDrive posts each file as an `added` or `removed` event to `TACHYON_EVENTS_URL` (with `X-Tachyon-Key: TACHYON_INGEST_KEY`), batched every few seconds and retried up to five times. Paths are rooted at the provider (`/realdebrid/movies/<torrent>/<file>`), which Tachyon maps to its sources. Off unless the URL is set; Plex is unaffected
+
 ### Version [0.14.6] - 2026-12-08
 *Status: the analysis backfill keeps going when Plex is busy*
 

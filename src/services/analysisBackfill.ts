@@ -48,6 +48,23 @@ const RETRY_MS = 24 * 60 * 60 * 1000;
 const PAGE_SIZE = 1000;
 const POLL_MS = 4000;
 
+/** Errors that mean Plex itself couldn't be reached, as opposed to it answering badly. */
+const NETWORK_ERRORS = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ECONNABORTED", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN"]);
+
+/** Whether the configured Plex answers. No Plex configured counts as up (nothing to wait for). */
+async function plexAnswering(): Promise<boolean> {
+  const plexUrl = config.plexUrl;
+  const token = config.plexToken;
+  if (!plexUrl || !token) return true;
+  try {
+    await axios.get(`${plexUrl.replace(/\/$/, "")}/identity`, { headers: { "X-Plex-Token": token, Accept: "application/json" }, timeout: 5000 });
+    return true;
+  } catch (err: any) {
+    // an answer of any kind means Plex is there
+    return Boolean(err?.response);
+  }
+}
+
 export function backfillEnabled(value = process.env.PLEX_ANALYZE_BACKFILL): boolean {
   return !/^(off|false|0|no)$/i.test(String(value ?? "on").trim());
 }
@@ -201,7 +218,7 @@ export interface AnalysisStatus {
   /** Still queued in Plex when we stopped waiting (usually finished later). */
   queued: number;
   lastError: string | null;
-  paused: "playback" | "scan" | "mounts" | "space" | null;
+  paused: "playback" | "scan" | "mounts" | "space" | "plex" | null;
   lastTitle: string | null;
   startedAt: string | null;
 }
@@ -220,6 +237,8 @@ export async function analysisPass(opts: {
   streaming?: () => Promise<boolean>;
   scanning?: () => Promise<boolean>;
   mountsReady?: () => Promise<boolean>;
+  /** Whether Plex is answering at all. */
+  plexUp?: () => Promise<boolean>;
   hasRoom?: () => boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -239,6 +258,7 @@ export async function analysisPass(opts: {
   const streaming = opts.streaming ?? (() => isAnyMediaServerStreaming().catch(() => false));
   const scanning = opts.scanning ?? (async () => (await plexScanActivity().catch(() => null)) !== null);
   const mountsReady = opts.mountsReady ?? (async () => true);
+  const plexUp = opts.plexUp ?? plexAnswering;
   const hasRoom = opts.hasRoom ?? (() => cacheHasRoom(config.mountCacheDir || path.join(config.dataDir || "./data", "rclone-cache")));
   const lead = Math.max(1, opts.lead ?? WARM_LEAD);
 
@@ -248,7 +268,9 @@ export async function analysisPass(opts: {
   const waitUntilQuiet = async () => {
     for (;;) {
       if (now() - checkedAt > 30_000) {
-        blocker = (await streaming()) ? "playback" : (await scanning()) ? "scan" : !(await mountsReady()) ? "mounts" : !hasRoom() ? "space" : null;
+        // Plex down (stopped, restarting, or retired in favour of another server): reading files
+        // for an analysis it can't run would only pull them through the mounts for nothing
+        blocker = !(await plexUp()) ? "plex" : (await streaming()) ? "playback" : (await scanning()) ? "scan" : !(await mountsReady()) ? "mounts" : !hasRoom() ? "space" : null;
         checkedAt = now();
       }
       status.paused = blocker;
@@ -304,6 +326,13 @@ export async function analysisPass(opts: {
           outcome = await analyse(c.key);
           if (outcome === false) reason = "Plex didn't analyse it";
         } catch (err: any) {
+          if (!err?.response && NETWORK_ERRORS.has(String(err?.code))) {
+            // Plex isn't answering: not this file's fault. Leave it for the next pass and
+            // check on Plex before going on (the wait above pauses while it's down).
+            status.remaining--;
+            checkedAt = 0;
+            continue;
+          }
           outcome = false;
           reason = err?.response?.status ? `Plex answered ${err.response.status}` : (err?.message || String(err));
         }

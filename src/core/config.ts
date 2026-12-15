@@ -289,6 +289,10 @@ export const config = {
   // --- Torrent Repair ---
   enableRepair: String(process.env.ENABLE_REPAIR ?? "true").toLowerCase() !== "false",
   repairMaxAttempts: Number(process.env.REPAIR_MAX_ATTEMPTS || 3),
+  // Torrents the WebDAV bridge finds dead (every file answering errors) get the same repair as
+  // provider-dead ones before a replacement is searched for: re-add on the same provider, then
+  // the same magnet on another provider. Off by default.
+  bridgeDeadRepair: String(process.env.BRIDGE_DEAD_REPAIR ?? "false").toLowerCase() === "true",
   // Pre-emptive repair: detect stalling torrents before they die
   preemptiveRepairEnabled: String(process.env.PREEMPTIVE_REPAIR ?? "true").toLowerCase() !== "false",
   preemptiveRepairStallMinutes: Number(process.env.PREEMPTIVE_REPAIR_STALL_MIN || 30),

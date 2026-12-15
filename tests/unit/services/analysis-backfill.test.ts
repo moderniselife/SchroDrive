@@ -203,3 +203,39 @@ describe("analysisPass when Plex is busy", () => {
     expect(pauses).not.toContain(15 * 60_000);
   });
 });
+
+describe("analysisPass when Plex isn't there", () => {
+  const items: Candidate[] = [1, 2, 3].map((n) => ({ key: String(n), title: `t${n}`, tier: 1, addedAt: n, file: `/f${n}.mkv` }));
+  const base = { save: () => {}, scanning: async () => false, mountsReady: async () => true, streaming: async () => false };
+
+  test("waits while Plex is down, reading nothing", async () => {
+    let t = 1_000_000_000, down = 2, waited = 0, reads = 0;
+    await analysisPass({
+      ...base,
+      progress: { failedAt: {} },
+      now: () => (t += 31_000),
+      sleep: async () => { waited++; },
+      candidates: async () => items.slice(0, 1),
+      warm: async () => { reads++; },
+      analyse: async () => true,
+      plexUp: async () => down-- <= 0,
+    });
+    expect(waited).toBe(2);
+    expect(reads).toBe(1);
+  });
+
+  test("Plex refusing connections isn't held against the files", async () => {
+    const progress = { failedAt: {} as Record<string, number> };
+    await analysisPass({
+      ...base,
+      progress,
+      now: () => 1_000_000_000,
+      sleep: async () => {},
+      candidates: async () => items,
+      warm: async () => {},
+      analyse: async () => { throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:32400"), { code: "ECONNREFUSED" }); },
+      plexUp: async () => true,
+    });
+    expect(Object.keys(progress.failedAt)).toEqual([]);
+  });
+});
