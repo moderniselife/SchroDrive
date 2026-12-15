@@ -22,8 +22,11 @@
 // Types
 // ===========================================================================
 
-/** Media categories matching Zurg's default directory names. */
-export type MediaCategory = 'anime' | 'shows' | 'movies';
+/**
+ * Media categories matching Zurg's default directory names, plus music, audiobooks and books
+ * when `MEDIA_EXTRA_VIEWS` is on (see {@link extraViewsOn}).
+ */
+export type MediaCategory = 'anime' | 'shows' | 'movies' | 'music' | 'audiobooks' | 'books';
 
 /** All valid categories including the special __all__ view. */
 export type MediaView = MediaCategory | '__all__';
@@ -253,6 +256,56 @@ function matchesFilter(
 }
 
 // ===========================================================================
+// Music, audiobooks and books (optional)
+// ===========================================================================
+
+let extraViewsOverride: boolean | null = null;
+
+/**
+ * Whether music, audiobooks and books get views of their own (`/music`, `/audiobooks`,
+ * `/books`) instead of landing in `/movies`. Off unless `MEDIA_EXTRA_VIEWS=true`, so existing
+ * setups see no change. Media servers that request music or books (Tachyon) turn it on.
+ */
+export function extraViewsOn(): boolean {
+  if (extraViewsOverride !== null) return extraViewsOverride;
+  return String(process.env.MEDIA_EXTRA_VIEWS || '').toLowerCase() === 'true';
+}
+
+/** For tests: force the extra views on or off (`null` goes back to the environment). */
+export function setExtraViews(on: boolean | null): void {
+  extraViewsOverride = on;
+}
+
+const AUDIO_EXT = /\.(flac|mp3|m4a|aac|ogg|oga|opus|wav|alac|ape|wv|dsf|aiff?)$/i;
+const AUDIOBOOK_EXT = /\.(m4b|aax)$/i;
+const BOOK_EXT = /\.(epub|mobi|azw3?|pdf|cbz|cbr|djvu|fb2)$/i;
+const VIDEO_TAGS = /\b(2160p|1080p|720p|480p|x26[45]|h\.?26[45]|hevc|bluray|blu-ray|bdrip|brrip|web-?dl|webrip|hdtv|dvdrip|remux)\b/i;
+const MUSIC_NAME = /\b(flac|mp3|320\s?kbps|v0|24[- ]?bit|16[- ]?bit|lossless|discography|alac)\b/i;
+const AUDIOBOOK_NAME = /\b(audio\s?books?|unabridged|abridged|narrated|m4b)\b/i;
+const BOOK_NAME = /\b(epub|mobi|azw3|e-?books?)\b/i;
+
+/**
+ * Music, an audiobook or books, from the files when known (no video at all, and audio or
+ * book files), otherwise from the name (format words and no video tags). `null`: none of them.
+ */
+export function classifyExtra(torrentName: string, fileNames?: string[]): 'music' | 'audiobooks' | 'books' | null {
+  if (fileNames && fileNames.length > 0) {
+    const bases = fileNames.map((f) => f.split('/').pop() || f);
+    if (bases.some((b) => VIDEO_EXT.test(b))) return null;
+    if (bases.some((b) => AUDIOBOOK_EXT.test(b))) return 'audiobooks';
+    const audio = bases.filter((b) => AUDIO_EXT.test(b)).length;
+    if (audio > 0) return AUDIOBOOK_NAME.test(torrentName) ? 'audiobooks' : 'music';
+    if (bases.some((b) => BOOK_EXT.test(b))) return 'books';
+    return null;
+  }
+  if (VIDEO_TAGS.test(torrentName) || hasEpisodePattern(torrentName)) return null;
+  if (AUDIOBOOK_NAME.test(torrentName)) return 'audiobooks';
+  if (BOOK_NAME.test(torrentName)) return 'books';
+  if (MUSIC_NAME.test(torrentName)) return 'music';
+  return null;
+}
+
+// ===========================================================================
 // Public API
 // ===========================================================================
 
@@ -283,6 +336,10 @@ export function classifyTorrent(
   torrentName: string,
   fileNames?: string[],
 ): MediaCategory {
+  if (extraViewsOn()) {
+    const extra = classifyExtra(torrentName, fileNames);
+    if (extra) return extra;
+  }
   // Enhanced anime detection: use our heuristic detector first,
   // then fall back to Zurg's regex-only approach
   if (looksLikeAnime(torrentName)) return 'anime';
@@ -307,6 +364,14 @@ export function classifyTorrent(
  */
 export const MEDIA_VIEWS: MediaView[] = ['__all__', 'anime', 'shows', 'movies'];
 
+/** The optional views, listed only when {@link extraViewsOn}. */
+export const EXTRA_VIEWS: MediaView[] = ['music', 'audiobooks', 'books'];
+
+/** The views to list at the root: the usual four, plus music and books when they're on. */
+export function mediaViews(): MediaView[] {
+  return extraViewsOn() ? [...MEDIA_VIEWS, ...EXTRA_VIEWS] : MEDIA_VIEWS;
+}
+
 /**
  * Checks whether a path segment is a valid media view name.
  *
@@ -314,7 +379,7 @@ export const MEDIA_VIEWS: MediaView[] = ['__all__', 'anime', 'shows', 'movies'];
  * @returns `true` if it's a valid media view (category or __all__).
  */
 export function isMediaView(name: string): name is MediaView {
-  return (MEDIA_VIEWS as string[]).includes(name);
+  return (mediaViews() as string[]).includes(name);
 }
 
 /**

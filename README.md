@@ -886,6 +886,7 @@ labels:
 | `RCLONE_PATH` | `rclone` | Path to rclone binary |
 | `MOUNT_RCLONE_RC_PORT` | `5572` | Local rclone RC base port for targeted mount-cache refresh; set to `0` to disable |
 | `MOUNT_ALLOW_OTHER` | `true` | Allow other users to access mount |
+| `MEDIA_EXTRA_VIEWS` | `false` | Give music, audiobooks and e-books views of their own (`/music`, `/audiobooks`, `/books`) instead of sorting them into `/movies`. Turn on when your media server requests music or books (Tachyon does) |
 | `MOUNT_UID` / `PUID` | — | UID for mounted files |
 | `MOUNT_GID` / `PGID` | — | GID for mounted files |
 | `MOUNT_DIR_PERMS` | — | Directory permissions |
