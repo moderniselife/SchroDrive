@@ -886,7 +886,7 @@ labels:
 | `RCLONE_PATH` | `rclone` | Path to rclone binary |
 | `MOUNT_RCLONE_RC_PORT` | `5572` | Local rclone RC base port for targeted mount-cache refresh; set to `0` to disable |
 | `MOUNT_ALLOW_OTHER` | `true` | Allow other users to access mount |
-| `MEDIA_EXTRA_VIEWS` | `false` | Give music, audiobooks and e-books views of their own (`/music`, `/audiobooks`, `/books`) instead of sorting them into `/movies`. Turn on when your media server requests music or books (Tachyon does) |
+| `MEDIA_EXTRA_VIEWS` | `false` | Give music, audiobooks and e-books views of their own (`/music`, `/audiobooks`, `/books`) instead of sorting them into `/movies`. Turn on when your media server requests music or books (Tachyon does); then point the media server's music library at `music` and its books library at `audiobooks` and `books` |
 | `MOUNT_UID` / `PUID` | — | UID for mounted files |
 | `MOUNT_GID` / `PGID` | — | GID for mounted files |
 | `MOUNT_DIR_PERMS` | — | Directory permissions |
@@ -1499,7 +1499,7 @@ registry.register(new YourProvider());
 | `GET` | `/api/downloads` | List downloads across all providers |
 | `GET` | `/api/torrents/stream` | SSE stream of torrents (real-time) |
 | `GET` | `/api/downloads/stream` | SSE stream of downloads (real-time) |
-| `POST` | `/api/add` | Add a magnet/query to providers |
+| `POST` | `/api/add` | Add a magnet/query to providers. Optional `category` (`music`, `audiobooks`, `books`) says what it is when `MEDIA_EXTRA_VIEWS` is on |
 | `GET` | `/api/logs` | Recent log entries |
 | `GET` | `/api/config` | Current configuration |
 | `POST` | `/api/config` | Update configuration |
