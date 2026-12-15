@@ -42,6 +42,8 @@ import { getBlacklistEntries, getBlacklistCount, addToBlacklist, removeFromBlack
 import { tokenRotator } from "./core/tokenRotator";
 import { decideOrganizerReview, filterOrganizerReviewsByParserStatus, listOrganizerReviewAudit, listOrganizerReviews, retryOrganizerReview, validateReviewOverride } from "./services/organizerReview";
 import { browseMountedFilesystem, FilesystemBrowserError } from "./core/filesystemBrowser";
+import { isHintCategory, rememberCategoryHint } from "./core/categoryHints";
+import { extraViewsOn } from "./core/mediaClassifier";
 
 // ===========================================================================
 // Server Initialisation
@@ -931,14 +933,20 @@ export function startServer() {
    * Request body:
    * - `magnet` (required) — The magnet URI to add.
    * - `name` (optional) — Human-readable name for the torrent.
+   * - `category` (optional) — `music`, `audiobooks` or `books`: what the release is. Only used when `MEDIA_EXTRA_VIEWS` is on.
    * - `provider` (optional) — T    * For Real-Debrid, automatically selects all files after adding.
    */
   app.post("/api/add", async (req, res) => {
     try {
-      const { magnet, name, provider: targetProvider } = req.body || {};
+      const { magnet, name, provider: targetProvider, category } = req.body || {};
 
       if (!magnet) {
         return res.status(400).json({ ok: false, error: "Missing 'magnet' in request body" });
+      }
+      // A media server that knows what it asked for (Tachyon: music, audiobooks, books) says so,
+      // so the release lands in the right view. Ignored unless the extra views are on.
+      if (name && isHintCategory(category) && extraViewsOn()) {
+        rememberCategoryHint(String(name), category);
       }
 
       // If a specific provider is requested, use it; otherwise use the strategy

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Unreleased
+*Status: a media server can say a release is music, an audiobook or a book*
+
+### Added ✨
+- **`category` on `POST /api/add`** (`src/core/categoryHints.ts`): `music`, `audiobooks` or `books`. A media server that knows what it asked for (Tachyon does) says so, and the release goes in that view even when its name gives nothing away: an MP3 audiobook with no "audiobook" in the name was filed under `/music`. Only used when `MEDIA_EXTRA_VIEWS=true`; remembered across restarts (the newest 5000 releases), matched by torrent name ignoring case and punctuation. Without the field, or with the extra views off, nothing changes
+
 ### Version [0.15.0] - 2026-12-10
 *Status: dead torrents the bridge finds can be repaired, and season packs are found again*
 
