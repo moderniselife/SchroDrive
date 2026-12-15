@@ -26,6 +26,8 @@
  * Media categories matching Zurg's default directory names, plus music, audiobooks and books
  * when `MEDIA_EXTRA_VIEWS` is on (see {@link extraViewsOn}).
  */
+import { categoryHint } from './categoryHints';
+
 export type MediaCategory = 'anime' | 'shows' | 'movies' | 'music' | 'audiobooks' | 'books';
 
 /** All valid categories including the special __all__ view. */
@@ -337,6 +339,9 @@ export function classifyTorrent(
   fileNames?: string[],
 ): MediaCategory {
   if (extraViewsOn()) {
+    // what the media server that asked for it said it is, beats guessing
+    const hint = categoryHint(torrentName);
+    if (hint) return hint;
     const extra = classifyExtra(torrentName, fileNames);
     if (extra) return extra;
   }
