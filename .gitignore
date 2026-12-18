@@ -12,6 +12,8 @@ data/*.db
 data/*.db-shm
 data/*.db-wal
 data/*.db-journal
+# Runtime blacklist (ephemeral state, written by the dead scanner / tests)
+data/blacklist.json
 *.db-shm
 *.db-wal
 *.db-journal

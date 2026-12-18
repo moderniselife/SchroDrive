@@ -211,6 +211,21 @@ function viable(r: any, excludeHashes?: Set<string>): boolean {
   return true;
 }
 
+/**
+ * Searches the indexer for a viable replacement of `rawTitle` (excluding
+ * `excludeHashes`) and adds the best result to the providers.
+ *
+ * Reusable from anywhere a torrent is known to be dead or legally blocked:
+ * the dead scanner's Phase C, a 451 at add-time, a 451 during repair.
+ */
+export async function findAndAddReplacement(
+  rawTitle: string,
+  excludeProvider?: string,
+  excludeHashes?: Set<string>,
+): Promise<boolean> {
+  return tryReaddViaIndexer(rawTitle, excludeProvider, excludeHashes);
+}
+
 async function addBest(filteredResults: any[], searchTitle: string, excludeProvider?: string, excludeHashes?: Set<string>): Promise<boolean> {
   const best = pickBestResult(filteredResults);
   let magnet = getMagnet(best);
@@ -326,8 +341,8 @@ async function scanProviderDead(): Promise<Record<string, any>> {
         const title = torrentTitleLike(t);
         if (provider.repairTorrent) {
           try {
-            const repaired = await provider.repairTorrent(t.id);
-            if (repaired) {
+            const result = await provider.repairTorrent(t.id);
+            if (result.repaired) {
               summary.preemptive.push({ provider: provider.id, title });
               console.log(`[${new Date().toISOString()}][dead-scan] pre-emptive repair succeeded`, { provider: provider.id, title });
               continue;
@@ -353,7 +368,10 @@ async function scanProviderDead(): Promise<Record<string, any>> {
         const repairKey = `${provider.id}:${(infoHash || t.id).toLowerCase()}`;
 
         // Phase A: Try repair on the same provider (like Zurg's enable_repair)
-        // A torrent that died again after a repair moves on to replacement
+        // A torrent that died again after a repair moves on to replacement.
+        // If the provider answers 451 (legally blocked), repairing the same
+        // hash is pointless — skip cross-provider repair and replace it.
+        let legallyBlocked = false;
         if (config.enableRepair && provider.repairTorrent && !repairedOnce.has(repairKey)) {
           let repairAttempts = 0;
           let repaired = false;
@@ -361,7 +379,12 @@ async function scanProviderDead(): Promise<Record<string, any>> {
           while (repairAttempts < config.repairMaxAttempts && !repaired) {
             repairAttempts++;
             try {
-              repaired = await provider.repairTorrent(t.id);
+              const result = await provider.repairTorrent(t.id);
+              repaired = result.repaired;
+              if (!repaired && result.reason === 'legally-blocked') {
+                legallyBlocked = true;
+                break; // No point re-adding a legally-blocked hash
+              }
             } catch (e: any) {
               console.warn(`[${new Date().toISOString()}][dead-scan] repair attempt ${repairAttempts} failed`, {
                 provider: provider.id, title, err: e?.message,
@@ -380,9 +403,11 @@ async function scanProviderDead(): Promise<Record<string, any>> {
         }
 
         // Phase B: Cross-provider repair — try adding the magnet to OTHER providers
-        // This is unique to SchröDrive and goes beyond what Zurg can do
+        // This is unique to SchröDrive and goes beyond what Zurg can do.
+        // Skipped for legally-blocked (451) torrents: the same hash is blocked
+        // everywhere, so re-adding it elsewhere is a wasted, futile request.
         let crossRepaired = false;
-        if (config.enableRepair) {
+        if (config.enableRepair && !legallyBlocked) {
           if (infoHash) {
             const magnet = `magnet:?xt=urn:btih:${infoHash.toUpperCase()}`;
     const otherProviders = registry.enabled().filter(p => p.id !== provider.id);
@@ -402,8 +427,8 @@ async function scanProviderDead(): Promise<Record<string, any>> {
         }
 
         // Phase C: Delete, blacklist, and search for replacement
-        // (only if repair and cross-repair both failed)
-
+        // (only if repair and cross-repair both failed, or the torrent is
+        //  legally blocked — in which case we must replace it, not re-add it)
         const excludeHashes = new Set<string>(infoHash ? [infoHash.toLowerCase()] : []);
 
         try {
@@ -415,7 +440,10 @@ async function scanProviderDead(): Promise<Record<string, any>> {
 
         if (!crossRepaired) {
           // Blacklist and search for replacement (excluding the dead hash)
-          addToBlacklist(title, `Dead torrent (status: ${t.status})`, provider.id);
+          const reason = legallyBlocked
+            ? 'Dead torrent (HTTP 451 — Unavailable For Legal Reasons)'
+            : `Dead torrent (status: ${t.status})`;
+          addToBlacklist(title, reason, provider.id);
           const ok = await tryReaddViaIndexer(title, provider.id, excludeHashes);
           if (ok) summary.readded.push({ from: provider.id, title });
         }
@@ -495,10 +523,18 @@ export async function scanBridgeDead(): Promise<Record<string, any>> {
       if (config.enableRepair && config.bridgeDeadRepair) {
         const hash = [...excludeHashes][0];
         const key = `${providerName}:${hash}`;
+        let legallyBlocked = false;
         if (provider.repairTorrent && !repairedOnce.has(key)) {
           let repaired = false;
           for (let i = 0; i < config.repairMaxAttempts && !repaired; i++) {
-            try { repaired = await provider.repairTorrent(torrentId); } catch (e: any) {
+            try {
+              const result = await provider.repairTorrent(torrentId);
+              repaired = result.repaired;
+              if (!repaired && result.reason === 'legally-blocked') {
+                legallyBlocked = true;
+                break; // No point re-adding a legally-blocked hash
+              }
+            } catch (e: any) {
               console.warn(`[${new Date().toISOString()}][dead-scan] bridge-dead repair attempt ${i + 1} failed`, { name: info.name, err: e?.message });
             }
           }
@@ -510,19 +546,22 @@ export async function scanBridgeDead(): Promise<Record<string, any>> {
             continue;
           }
         }
-        // The same magnet on another provider (Real-Debrid refusing it, or answering 451, is
-        // no reason TorBox can't serve it)
+        // The same magnet on another provider (Real-Debrid refusing it is
+        // no reason TorBox can't serve it). Skipped for legally-blocked
+        // (451) torrents: the same hash is blocked everywhere, so replace it.
         const magnet = `magnet:?xt=urn:btih:${hash.toUpperCase()}`;
         let moved = false;
-        for (const other of registry.enabled().filter(p => p.id !== provider.id)) {
-          try {
-            await addMagnetOnce(other, magnet, info.name);
-            moved = true;
-            summary.crossRepaired++;
-            console.log(`[${new Date().toISOString()}][dead-scan] bridge-dead torrent moved: ${providerName} → ${other.id}`, { name: info.name });
-            break;
-          } catch (e: any) {
-            console.warn(`[${new Date().toISOString()}][dead-scan] cross-provider add to ${other.id} failed`, { name: info.name, err: e?.message });
+        if (!legallyBlocked) {
+          for (const other of registry.enabled().filter(p => p.id !== provider.id)) {
+            try {
+              await addMagnetOnce(other, magnet, info.name);
+              moved = true;
+              summary.crossRepaired++;
+              console.log(`[${new Date().toISOString()}][dead-scan] bridge-dead torrent moved: ${providerName} → ${other.id}`, { name: info.name });
+              break;
+            } catch (e: any) {
+              console.warn(`[${new Date().toISOString()}][dead-scan] cross-provider add to ${other.id} failed`, { name: info.name, err: e?.message });
+            }
           }
         }
         if (moved) {

@@ -389,12 +389,22 @@ class ProviderRegistry {
       }
     }
 
-    // If ANY provider returned 451, auto-blacklist this torrent so we never retry it
+    // If ANY provider returned 451, treat the torrent as dead: blacklist it so we
+    // never retry it, then search for a replacement release (excluding the blocked hash).
     if (legallyBlocked && name) {
       const { addToBlacklist, isBlacklisted } = await import('../core/blacklist');
       if (!isBlacklisted(name)) {
         addToBlacklist(name, 'HTTP 451 — Unavailable For Legal Reasons', 'auto');
         console.log(`[${new Date().toISOString()}][providers] ⚖️ auto-blacklisted "${name}" (451 legally blocked)`);
+      }
+      // The blocked magnet was never added, so there is nothing to delete — just replace it.
+      const { findAndAddReplacement } = await import('../services/deadScanner');
+      const excludeHashes = infoHash ? new Set([infoHash.toLowerCase()]) : undefined;
+      const replaced = await findAndAddReplacement(name, undefined, excludeHashes);
+      if (replaced) {
+        console.log(`[${new Date().toISOString()}][providers] ⚖️ found replacement for "${name}" after 451`);
+      } else {
+        console.warn(`[${new Date().toISOString()}][providers] ⚖️ no replacement found for "${name}" after 451`);
       }
     }
 

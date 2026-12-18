@@ -27,6 +27,7 @@ import type {
   TorrentFile,
   DownloadInfo,
   AddMagnetResult,
+  RepairResult,
   VirtualDirectory,
   VirtualFile,
   TorrentStatusResult,
@@ -520,14 +521,14 @@ export class RealDebridProvider implements DebridProvider {
    * @param torrentId - The RD torrent ID to repair.
    * @returns `true` if repair succeeded, `false` if the torrent should be replaced.
    */
-  async repairTorrent(torrentId: string): Promise<boolean> {
+  async repairTorrent(torrentId: string): Promise<RepairResult> {
     console.log(`[${new Date().toISOString()}][rd] attempting repair for torrent ${torrentId}`);
 
     // Step 1: Get the info hash before we delete
     const infoHash = await this.getInfoHash(torrentId);
     if (!infoHash) {
       console.warn(`[${new Date().toISOString()}][rd] repair failed — could not get info hash for ${torrentId}`);
-      return false;
+      return { repaired: false };
     }
 
     // Step 2: Delete the broken torrent
@@ -538,7 +539,7 @@ export class RealDebridProvider implements DebridProvider {
     } catch (err: any) {
       console.warn(`[${new Date().toISOString()}][rd] repair delete failed for ${torrentId}`, { err: err?.message });
       // If we can't delete, we can't repair
-      return false;
+      return { repaired: false };
     }
 
     // Step 3: Re-add the same magnet
@@ -547,19 +548,19 @@ export class RealDebridProvider implements DebridProvider {
       const result = await this.addMagnet(magnet);
       if (result.id) {
         console.log(`[${new Date().toISOString()}][rd] repair successful — re-added as ${result.id}`, { hash: infoHash });
-        return true;
+        return { repaired: true };
       }
     } catch (err: any) {
       const status = err?.response?.status || err?.status;
       if (status === 451) {
         console.warn(`[${new Date().toISOString()}][rd] ⚖️ repair blocked — 451 Unavailable For Legal Reasons`, { hash: infoHash });
-        // Don't blacklist here — the dead scanner will handle it in Phase C
-      } else {
-        console.warn(`[${new Date().toISOString()}][rd] repair re-add failed`, { hash: infoHash, err: err?.message });
+        // The dead scanner will treat this as dead: blacklist + replace.
+        return { repaired: false, reason: 'legally-blocked' };
       }
+      console.warn(`[${new Date().toISOString()}][rd] repair re-add failed`, { hash: infoHash, err: err?.message });
     }
 
-    return false;
+    return { repaired: false };
   }
 
   /**

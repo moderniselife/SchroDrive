@@ -83,6 +83,23 @@ export interface AddMagnetResult {
 }
 
 /**
+ * Result of attempting to repair a dead torrent (re-add its magnet to the same
+ * provider). Carries the failure reason so callers can distinguish a legally
+ * blocked torrent (HTTP 451 Unavailable For Legal Reasons) from a generic
+ * repair failure — a 451 should be treated as dead and replaced, not re-added
+ * to another provider.
+ */
+export interface RepairResult {
+  /** `true` if the repair succeeded and the torrent is alive again. */
+  repaired: boolean;
+  /**
+   * Why the repair failed, when it did. `'legally-blocked'` means the provider
+   * answered 451 for this hash; any other value is a generic repair failure.
+   */
+  reason?: 'legally-blocked' | string;
+}
+
+/**
  * Virtual directory representing a single torrent in the WebDAV bridge.
  * These types are authoritative — webdavBridge.ts imports them from here.
  */
@@ -178,9 +195,11 @@ export interface DebridProvider {
   getInfoHash?(torrentId: string): Promise<string | null>;
   /**
    * Attempts to repair a dead torrent by re-adding its magnet to the same provider.
-   * Returns true if repair succeeded, false if the torrent should be replaced.
+   * Returns a {@link RepairResult}: `repaired` is true on success; on failure
+   * `reason` is `'legally-blocked'` when the provider answered 451 (the torrent
+   * should be replaced, not re-added elsewhere).
    */
-  repairTorrent?(torrentId: string): Promise<boolean>;
+  repairTorrent?(torrentId: string): Promise<RepairResult>;
 
   // --- Download Operations (optional — TB has web/usenet, RD doesn't) -------
 

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import axios from 'axios';
 import { WebDAVBridge } from '../../../src/services/webdavBridge';
 import { addMagnetOnce, scanBridgeDead, searchQueriesFor } from '../../../src/services/deadScanner';
 import { config } from '../../../src/core/config';
@@ -6,6 +7,7 @@ import { getActiveBridges } from '../../../src/services/mount';
 import { registry } from '../../../src/providers';
 import { getAllDeadTorrents, upsertDeadTorrent } from '../../../src/core/db';
 import { TransientResolutionError, isTransientResolutionFailure } from '../../../src/core/errors';
+import { addToBlacklist, isBlacklisted } from '../../../src/core/blacklist';
 
 const dir = (id: string) => ({ id, name: id, originalName: id }) as any;
 const file = { id: 'f', name: 'f.mkv' } as any;
@@ -106,7 +108,7 @@ describe('replacement search queries', () => {
 
 describe('bridge-dead repair (BRIDGE_DEAD_REPAIR)', () => {
   const hash = 'd'.repeat(40);
-  const setup = (repair: () => Promise<boolean>) => {
+  const setup = (repair: () => Promise<{ repaired: boolean; reason?: string }>) => {
     const deleted: string[] = [];
     const cleared: string[] = [];
     const saved = { del: alldebrid.deleteTorrent, hash: alldebrid.getInfoHash, repair: alldebrid.repairTorrent };
@@ -127,7 +129,7 @@ describe('bridge-dead repair (BRIDGE_DEAD_REPAIR)', () => {
 
   test('off by default: no repair is tried', async () => {
     let tried = 0;
-    const t = setup(async () => { tried++; return true; });
+    const t = setup(async () => { tried++; return { repaired: true }; });
     const before = config.bridgeDeadRepair;
     (config as any).bridgeDeadRepair = false;
     try {
@@ -138,7 +140,7 @@ describe('bridge-dead repair (BRIDGE_DEAD_REPAIR)', () => {
   }, 20000);
 
   test('on: a torrent the provider repairs is kept and cleared', async () => {
-    const t = setup(async () => true);
+    const t = setup(async () => ({ repaired: true }));
     const before = config.bridgeDeadRepair;
     (config as any).bridgeDeadRepair = true;
     try {
@@ -148,4 +150,165 @@ describe('bridge-dead repair (BRIDGE_DEAD_REPAIR)', () => {
       expect(t.cleared).toEqual(['t1']);
     } finally { (config as any).bridgeDeadRepair = before; t.restore(); }
   }, 20000);
+
+  test('on: a repair that answers 451 skips cross-provider move and replaces', async () => {
+    // A replacement is a different release of the same content: different hash AND
+    // different title (different quality), so it isn't caught by the title blacklist.
+    const replacementHash = 'a'.repeat(40);
+    const origGet = axios.get;
+    (axios as any).get = async () => ({
+      data: [{ title: 'Show.S01.720p.WEB-GRP', seeders: 5, size: 100, magnetUrl: `magnet:?xt=urn:btih:${replacementHash}` }],
+    });
+    (config as any).prowlarrUrl = 'http://127.0.0.1:1';
+    (config as any).prowlarrApiKey = 'test-key';
+    (config as any).indexerProvider = 'prowlarr';
+
+    // The provider's addMagnet records which magnets it received (for the replacement).
+    const added: string[] = [];
+    const t = setup(async () => ({ repaired: false, reason: 'legally-blocked' }));
+    const savedAdd = alldebrid.addMagnet, savedList = alldebrid.listTorrents, savedConfigured = alldebrid.isConfigured;
+    (alldebrid as any).addMagnet = async (magnet: string) => { added.push(magnet); return { id: 'x' }; };
+    (alldebrid as any).listTorrents = async () => [] as any;
+    (alldebrid as any).isConfigured = () => true;
+    const beforeProviders = config.providers;
+    config.providers = ['alldebrid'];
+    const before = config.bridgeDeadRepair;
+    (config as any).bridgeDeadRepair = true;
+    try {
+      const summary = await scanBridgeDead();
+      // Not repaired and not moved across providers.
+      expect(summary.repaired).toBe(0);
+      expect(summary.crossRepaired).toBe(0);
+      // The original is deleted and a replacement is added.
+      expect(t.deleted).toEqual(['t1']);
+      expect(added).toEqual([`magnet:?xt=urn:btih:${replacementHash}`]);
+      expect(isBlacklisted('Show.S01.1080p.WEB-GRP')).toBe(true);
+    } finally {
+      (config as any).bridgeDeadRepair = before; t.restore(); (axios as any).get = origGet;
+      alldebrid.addMagnet = savedAdd; alldebrid.listTorrents = savedList; alldebrid.isConfigured = savedConfigured;
+      config.providers = beforeProviders;
+    }
+  }, 20000);
+});
+
+describe('add-time 451 (registry)', () => {
+  test('blacklists the title and searches for a replacement', async () => {
+    const blockedHash = 'b'.repeat(40);
+    const replacementHash = 'c'.repeat(40);
+    const origGet = axios.get;
+    (axios as any).get = async () => ({
+      data: [{ title: 'Show.S01.720p.WEB-GRP', seeders: 5, size: 100, magnetUrl: `magnet:?xt=urn:btih:${replacementHash}` }],
+    });
+    (config as any).prowlarrUrl = 'http://127.0.0.1:1';
+    (config as any).prowlarrApiKey = 'test-key';
+    (config as any).indexerProvider = 'prowlarr';
+
+    const added: string[] = [];
+    const provider = {
+      id: 'fakead', displayName: 'FakeAD',
+      isConfigured: () => true, isRateLimited: () => false, getWaitTime: () => 0,
+      listTorrents: async () => [] as any,
+      addMagnet: async (magnet: string) => {
+        if (magnet.includes(blockedHash)) throw Object.assign(new Error('451'), { response: { status: 451 } });
+        added.push(magnet);
+        return { id: 'x' };
+      },
+    } as any;
+    registry.register(provider);
+
+    const beforeProviders = config.providers;
+    config.providers = ['fakead'];
+    try {
+      const result = await registry.addMagnetWithStrategy(`magnet:?xt=urn:btih:${blockedHash}`, 'Show.S01.1080p.WEB-GRP');
+      // The blocked add failed on the provider.
+      expect(result.results.some(r => r.provider === 'fakead' && r.success === false)).toBe(true);
+      // The title is blacklisted.
+      expect(isBlacklisted('Show.S01.1080p.WEB-GRP')).toBe(true);
+      // A replacement (different hash) was added.
+      expect(added).toEqual([`magnet:?xt=urn:btih:${replacementHash}`]);
+    } finally {
+      config.providers = beforeProviders; (axios as any).get = origGet;
+    }
+  }, 20000);
+
+  test('does not re-add the same blocked hash as the replacement', async () => {
+    const blockedHash = 'd'.repeat(40);
+    const origGet = axios.get;
+    // Same hash as the blocked torrent but a different title, so only the
+    // hash-exclusion (not the title blacklist) can reject this result.
+    (axios as any).get = async () => ({
+      data: [{ title: 'Show.S01.720p.WEB-GRP', seeders: 5, size: 100, magnetUrl: `magnet:?xt=urn:btih:${blockedHash}` }],
+    });
+    (config as any).prowlarrUrl = 'http://127.0.0.1:1';
+    (config as any).prowlarrApiKey = 'test-key';
+    (config as any).indexerProvider = 'prowlarr';
+
+    const added: string[] = [];
+    const provider = {
+      id: 'fakead2', displayName: 'FakeAD2',
+      isConfigured: () => true, isRateLimited: () => false, getWaitTime: () => 0,
+      listTorrents: async () => [] as any,
+      addMagnet: async (magnet: string) => {
+        if (magnet.includes(blockedHash)) throw Object.assign(new Error('451'), { response: { status: 451 } });
+        added.push(magnet);
+        return { id: 'x' };
+      },
+    } as any;
+    registry.register(provider);
+
+    const beforeProviders = config.providers;
+    config.providers = ['fakead2'];
+    try {
+      await registry.addMagnetWithStrategy(`magnet:?xt=urn:btih:${blockedHash}`, 'Show.S01.1080p.WEB-GRP');
+      // The replacement search returned only the blocked hash, so nothing should be added.
+      expect(added).toEqual([]);
+    } finally {
+      config.providers = beforeProviders; (axios as any).get = origGet;
+    }
+  }, 20000);
+});
+
+describe('real provider repairTorrent (451)', () => {
+  test('AllDebrid returns legally-blocked when the re-add answers 451', async () => {
+    const hash = 'e'.repeat(40);
+    const saved = {
+      getInfoHash: alldebrid.getInfoHash,
+      deleteTorrent: alldebrid.deleteTorrent,
+      addMagnet: alldebrid.addMagnet,
+    };
+    alldebrid.getInfoHash = async () => hash;
+    alldebrid.deleteTorrent = async () => {};
+    // The real repairTorrent calls the real addMagnet; make it answer 451.
+    alldebrid.addMagnet = async () => {
+      throw Object.assign(new Error('451'), { response: { status: 451 } });
+    };
+    try {
+      const result = await alldebrid.repairTorrent('t1');
+      expect(result).toEqual({ repaired: false, reason: 'legally-blocked' });
+    } finally {
+      alldebrid.getInfoHash = saved.getInfoHash;
+      alldebrid.deleteTorrent = saved.deleteTorrent;
+      alldebrid.addMagnet = saved.addMagnet;
+    }
+  }, 15000);
+
+  test('AllDebrid returns repaired on a successful re-add', async () => {
+    const hash = 'f'.repeat(40);
+    const saved = {
+      getInfoHash: alldebrid.getInfoHash,
+      deleteTorrent: alldebrid.deleteTorrent,
+      addMagnet: alldebrid.addMagnet,
+    };
+    alldebrid.getInfoHash = async () => hash;
+    alldebrid.deleteTorrent = async () => {};
+    alldebrid.addMagnet = async () => ({ id: 'x' });
+    try {
+      const result = await alldebrid.repairTorrent('t1');
+      expect(result).toEqual({ repaired: true });
+    } finally {
+      alldebrid.getInfoHash = saved.getInfoHash;
+      alldebrid.deleteTorrent = saved.deleteTorrent;
+      alldebrid.addMagnet = saved.addMagnet;
+    }
+  }, 15000);
 });

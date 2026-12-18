@@ -28,6 +28,7 @@ import type {
   TorrentInfo,
   TorrentFile,
   AddMagnetResult,
+  RepairResult,
   VirtualDirectory,
   VirtualFile,
 } from './index';
@@ -425,20 +426,20 @@ export class DeepbridProvider implements DebridProvider {
    * @param torrentId - The Deepbrid torrent ID to repair.
    * @returns `true` if repair succeeded, `false` if the torrent should be replaced.
    */
-  async repairTorrent(torrentId: string): Promise<boolean> {
+  async repairTorrent(torrentId: string): Promise<RepairResult> {
     console.log(`[${new Date().toISOString()}][deepbrid] attempting repair for torrent ${torrentId}`);
 
     const infoHash = await this.getInfoHash(torrentId);
     if (!infoHash) {
       console.warn(`[${new Date().toISOString()}][deepbrid] repair failed — could not get info hash for ${torrentId}`);
-      return false;
+      return { repaired: false };
     }
 
     try {
       await this.deleteTorrent(torrentId);
     } catch (err: any) {
       console.warn(`[${new Date().toISOString()}][deepbrid] repair delete failed for ${torrentId}`, { err: err?.message });
-      return false;
+      return { repaired: false };
     }
 
     const magnet = `magnet:?xt=urn:btih:${infoHash.toUpperCase()}`;
@@ -446,13 +447,18 @@ export class DeepbridProvider implements DebridProvider {
       const result = await this.addMagnet(magnet);
       if (result.id) {
         console.log(`[${new Date().toISOString()}][deepbrid] repair successful — re-added as ${result.id}`, { hash: infoHash });
-        return true;
+        return { repaired: true };
       }
     } catch (err: any) {
+      const status = err?.response?.status || err?.status;
+      if (status === 451) {
+        console.warn(`[${new Date().toISOString()}][deepbrid] ⚖️ repair blocked — 451 Unavailable For Legal Reasons`, { hash: infoHash });
+        return { repaired: false, reason: 'legally-blocked' };
+      }
       console.warn(`[${new Date().toISOString()}][deepbrid] repair re-add failed`, { hash: infoHash, err: err?.message });
     }
 
-    return false;
+    return { repaired: false };
   }
 
   // -------------------------------------------------------------------------

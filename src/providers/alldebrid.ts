@@ -33,6 +33,7 @@ import type {
   TorrentInfo,
   TorrentFile,
   AddMagnetResult,
+  RepairResult,
   VirtualDirectory,
   VirtualFile,
   TorrentStatusResult,
@@ -575,14 +576,14 @@ export class AllDebridProvider implements DebridProvider {
    * @param torrentId - The AllDebrid magnet ID to repair.
    * @returns `true` if repair succeeded, `false` if the magnet should be replaced.
    */
-  async repairTorrent(torrentId: string): Promise<boolean> {
+  async repairTorrent(torrentId: string): Promise<RepairResult> {
     console.log(`[${new Date().toISOString()}][ad] attempting repair for magnet ${torrentId}`);
 
     // Step 1: Get the info hash before deletion
     const infoHash = await this.getInfoHash(torrentId);
     if (!infoHash) {
       console.warn(`[${new Date().toISOString()}][ad] repair failed — could not get info hash for ${torrentId}`);
-      return false;
+      return { repaired: false };
     }
 
     // Step 2: Delete the broken magnet
@@ -590,7 +591,7 @@ export class AllDebridProvider implements DebridProvider {
       await this.deleteTorrent(torrentId);
     } catch (err: any) {
       console.warn(`[${new Date().toISOString()}][ad] repair delete failed for ${torrentId}`, { err: err?.message });
-      return false;
+      return { repaired: false };
     }
 
     // Step 3: Re-add the same magnet
@@ -599,13 +600,18 @@ export class AllDebridProvider implements DebridProvider {
       const result = await this.addMagnet(magnet);
       if (result.id) {
         console.log(`[${new Date().toISOString()}][ad] repair successful — re-added as ${result.id}`, { hash: infoHash });
-        return true;
+        return { repaired: true };
       }
     } catch (err: any) {
+      const status = err?.response?.status || err?.status;
+      if (status === 451) {
+        console.warn(`[${new Date().toISOString()}][ad] ⚖️ repair blocked — 451 Unavailable For Legal Reasons`, { hash: infoHash });
+        return { repaired: false, reason: 'legally-blocked' };
+      }
       console.warn(`[${new Date().toISOString()}][ad] repair re-add failed`, { hash: infoHash, err: err?.message });
     }
 
-    return false;
+    return { repaired: false };
   }
 
   // -------------------------------------------------------------------------

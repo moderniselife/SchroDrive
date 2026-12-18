@@ -27,6 +27,7 @@ import type {
   TorrentInfo,
   DownloadInfo,
   AddMagnetResult,
+  RepairResult,
   VirtualDirectory,
   VirtualFile,
   TorrentStatusResult,
@@ -557,14 +558,14 @@ export class TorBoxProvider implements DebridProvider {
    * @param torrentId - The TorBox torrent ID to repair.
    * @returns `true` if repair succeeded, `false` if the torrent should be replaced.
    */
-  async repairTorrent(torrentId: string): Promise<boolean> {
+  async repairTorrent(torrentId: string): Promise<RepairResult> {
     console.log(`[${new Date().toISOString()}][torbox] attempting repair for torrent ${torrentId}`);
 
     // Step 1: Get the info hash before deletion
     const infoHash = await this.getInfoHash(torrentId);
     if (!infoHash) {
       console.warn(`[${new Date().toISOString()}][torbox] repair failed — could not get info hash for ${torrentId}`);
-      return false;
+      return { repaired: false };
     }
 
     // Step 2: Delete the broken torrent
@@ -572,7 +573,7 @@ export class TorBoxProvider implements DebridProvider {
       await this.deleteTorrent(torrentId);
     } catch (err: any) {
       console.warn(`[${new Date().toISOString()}][torbox] repair delete failed for ${torrentId}`, { err: err?.message });
-      return false;
+      return { repaired: false };
     }
 
     // Step 3: Re-add the same magnet
@@ -581,13 +582,18 @@ export class TorBoxProvider implements DebridProvider {
       const result = await this.addMagnet(magnet);
       if (result.id) {
         console.log(`[${new Date().toISOString()}][torbox] repair successful — re-added as ${result.id}`, { hash: infoHash });
-        return true;
+        return { repaired: true };
       }
     } catch (err: any) {
+      const status = err?.response?.status || err?.status;
+      if (status === 451) {
+        console.warn(`[${new Date().toISOString()}][torbox] ⚖️ repair blocked — 451 Unavailable For Legal Reasons`, { hash: infoHash });
+        return { repaired: false, reason: 'legally-blocked' };
+      }
       console.warn(`[${new Date().toISOString()}][torbox] repair re-add failed`, { hash: infoHash, err: err?.message });
     }
 
-    return false;
+    return { repaired: false };
   }
 
   // -------------------------------------------------------------------------
