@@ -157,6 +157,19 @@ export function torboxProgressPercent(item: any): number {
 }
 
 /**
+ * A TorBox torrent that will never finish: not downloaded, no seeders, and added more than
+ * `hours` ago. TorBox reports these as "checking", "incomplete" or "metaDL" rather than
+ * "stalled", so the status rule alone never catches them and they pile up (and hold active
+ * slots). `hours` 0 turns the rule off.
+ */
+export function torboxStuck(item: any, hours: number, now = Date.now()): boolean {
+  if (!(hours > 0) || !item || item.download_finished === true) return false;
+  if (typeof item.seeds === 'number' && item.seeds > 0) return false;
+  const added = Date.parse(item.created_at);
+  return Number.isFinite(added) && now - added > hours * 3_600_000;
+}
+
+/**
  * Debrid provider implementation for TorBox.
  *
  * Wraps all TorBox-specific API interactions behind the standard
@@ -459,6 +472,7 @@ export class TorBoxProvider implements DebridProvider {
     if (status.includes('failed')) return true;
     if (status.includes('stalled')) return true;
     if (status.includes('inactive')) return true;
+    if (torboxStuck(torrent?.raw, config.torboxStuckHours)) return true;
     return false;
   }
 

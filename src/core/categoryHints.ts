@@ -61,7 +61,12 @@ export function categoryHint(name: string): HintCategory | null {
   return key ? load().get(key) ?? null : null;
 }
 
-/** For tests: forget everything in memory. */
+/** For tests: forget every hint, the saved copy too (otherwise the next lookup reloads it). */
 export function resetCategoryHints(): void {
-  hints = null;
+  hints = new Map();
+  try {
+    setCacheEntry(KEY, '{}', FOREVER());
+  } catch {
+    /* no database: memory is enough */
+  }
 }

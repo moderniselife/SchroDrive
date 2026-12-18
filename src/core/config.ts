@@ -196,6 +196,10 @@ export const config = {
   // Dead scanner
   deadScanIntervalSeconds: asNumber(process.env.DEAD_SCAN_INTERVAL_S, 600),
   deadIdleMinutes: asNumber(process.env.DEAD_IDLE_MIN, 120),
+  /** TorBox torrents still unfinished with no seeders this many hours after being added count as
+   *  dead, so the dead scanner removes them and looks for a cached release. 0 (the default) keeps
+   *  the old rule: only "failed", "stalled" or "inactive" statuses are dead. */
+  torboxStuckHours: asNumber(process.env.TORBOX_STUCK_HOURS, 0),
   // Runtime toggles for additional services
   runMount: asBool(process.env.RUN_MOUNT),
   runDeadScanner: asBool(process.env.RUN_DEAD_SCANNER),

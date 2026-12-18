@@ -1007,6 +1007,7 @@ deletion transition.
 |----------|---------|-------------|
 | `DEAD_SCAN_INTERVAL_S` | `600` | Scan interval (seconds) |
 | `DEAD_IDLE_MIN` | `120` | Minutes before considering a torrent idle |
+| `TORBOX_STUCK_HOURS` | `0` (off) | TorBox torrents still unfinished with no seeders this many hours after being added count as dead, so the dead scanner removes them and looks for a cached release. TorBox reports these as "checking" or "incomplete", which the status rule misses |
 | `BLACKLIST_PATH` | `/tmp/schrodrive/blacklist.json` | Path to the persistent blacklist file |
 
 ### 🔄 Auto-Update
