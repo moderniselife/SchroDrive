@@ -304,6 +304,7 @@ export function isInfringementError(error: string): boolean {
     "forbidden",
     "takedown",
     "infringing",
+    "legally blocked"
   ];
   return patterns.some((p) => lower.includes(p));
 }
