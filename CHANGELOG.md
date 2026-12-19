@@ -5,11 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
-### Unreleased
-*Status: a media server can say a release is music, an audiobook or a book*
+### Version [0.15.1] - 2026-12-19
+*Status: legal blocks (451) are treated as dead torrents, and a media server can say what a release is*
 
 ### Added ✨
 - **`category` on `POST /api/add`** (`src/core/categoryHints.ts`): `music`, `audiobooks` or `books`. A media server that knows what it asked for (Tachyon does) says so, and the release goes in that view even when its name gives nothing away: an MP3 audiobook with no "audiobook" in the name was filed under `/music`. Only used when `MEDIA_EXTRA_VIEWS=true`; remembered across restarts (the newest 5000 releases), matched by torrent name ignoring case and punctuation. Without the field, or with the extra views off, nothing changes
+- **`TORBOX_STUCK_HOURS`** (`src/services/deadScanner.ts`, `src/providers/torbox.ts`, off by default): a TorBox torrent that is not finished, has no seeders and was added more than this many hours ago now counts as dead, so the dead scanner removes it and looks for a cached release. TorBox reports these as "checking" or "incomplete", which the status rule missed — on one server 173 of 212 unfinished torrents were like this. `0` (the default) keeps today's behaviour
+
+### Fixed 🐛
+- **A debrid provider answering 451 (Unavailable For Legal Reasons) left the torrent stuck** (`src/services/deadScanner.ts`, `src/providers/*.ts`): a 451 means the content is blocked for that hash everywhere, so cross-provider repair was pointless and the torrent was neither blacklisted nor replaced. The 451 now goes through the dead-torrent pipeline on both add-time and repair-time: on repair, cross-provider repair is skipped and it goes straight to delete + blacklist + replace; on add, it is blacklisted and a replacement is searched for. `repairTorrent` now returns `RepairResult` (`{ repaired, reason? }`) so callers can distinguish a legally-blocked hash from a generic repair failure
 
 ### Version [0.15.0] - 2026-12-10
 *Status: dead torrents the bridge finds can be repaired, and season packs are found again*
