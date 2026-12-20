@@ -39,4 +39,17 @@ describe('findStalledTorrents', () => {
     expect(findStalledTorrents('b', [t(10)], 30, 31 * MIN)).toHaveLength(1);
     expect(findStalledTorrents('b', [t(10, '2')], 30, 90 * MIN)).toEqual([]);
   });
+
+  test('a torrent stuck at 0% for the full stall window is flagged', () => {
+    // First observation at 0% — not stalled yet, just being seen.
+    expect(findStalledTorrents('z0', [t(0)], 30, 0)).toEqual([]);
+    // Still at 0% after the stall window — it never started, so pre-emptive repair should catch it.
+    expect(findStalledTorrents('z0', [t(0)], 30, 31 * MIN)).toHaveLength(1);
+  });
+
+  test('a freshly-queued 0% torrent is not flagged as stalled', () => {
+    expect(findStalledTorrents('z1', [t(0)], 30, 0)).toEqual([]);
+    // Still within the stall window — normal for a queued torrent to sit at 0%.
+    expect(findStalledTorrents('z1', [t(0)], 30, 10 * MIN)).toEqual([]);
+  });
 });

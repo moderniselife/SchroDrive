@@ -284,8 +284,10 @@ export function findStalledTorrents<T extends { id: string; progress: number; ra
   return torrents.filter(t => {
     // Keyed by info hash where known, because a repair gives the torrent a new ID
     const key = `${providerId}:${t.raw?.hash || t.id}`;
-    // Finished, or not started yet (queued is normal)
-    if (t.progress >= 100 || t.progress <= 0) return false;
+    // Finished torrent: not stalled. A 0% torrent is tracked too — the stall window below
+    // already keeps a freshly-queued torrent (still within the window) from being flagged,
+    // while catching one stuck at 0% that never started downloading.
+    if (t.progress >= 100) return false;
 
     const seen = progressSeen.get(key);
     if (!seen || t.progress > seen.progress) {
