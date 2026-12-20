@@ -82,9 +82,9 @@ export const config = {
   // Provider reconciliation starts automatically when both Arr integrations
   // are configured. An explicit true/false remains an override.
   providerReconciliationEnabled: isProviderReconciliationAutoEnabled(),
-  providerReconciliationRecentIntervalMs: Number(process.env.PROVIDER_RECONCILIATION_RECENT_INTERVAL_MS || 900000),
-  providerReconciliationFullIntervalMs: Number(process.env.PROVIDER_RECONCILIATION_FULL_INTERVAL_MS || 21600000),
-  providerReconciliationRecentLimit: Number(process.env.PROVIDER_RECONCILIATION_RECENT_LIMIT || 30),
+  providerReconciliationRecentIntervalMs: asNumber(process.env.PROVIDER_RECONCILIATION_RECENT_INTERVAL_MS, 900000),
+  providerReconciliationFullIntervalMs: asNumber(process.env.PROVIDER_RECONCILIATION_FULL_INTERVAL_MS, 21600000),
+  providerReconciliationRecentLimit: asNumber(process.env.PROVIDER_RECONCILIATION_RECENT_LIMIT, 30),
   providerReconciliationRunFullOnStart: String(process.env.PROVIDER_RECONCILIATION_RUN_FULL_ON_START ?? "true").toLowerCase() !== "false",
   providerReconciliationDryRun: String(process.env.PROVIDER_RECONCILIATION_DRY_RUN ?? "false").toLowerCase() === "true",
   providerReconciliationRadarrUrl: process.env.PROVIDER_RECONCILIATION_RADARR_URL || "",
@@ -283,23 +283,23 @@ export const config = {
   mediafusionEnabled: String(process.env.MEDIAFUSION_ENABLED ?? "false").toLowerCase() === "true",
   // --- *arr Bridge (fake qBittorrent API for Radarr/Sonarr) ---
   arrBridgeEnabled: String(process.env.ARR_BRIDGE_ENABLED ?? "false").toLowerCase() === "true",
-  arrBridgePort: Number(process.env.ARR_BRIDGE_PORT || 8282),
+  arrBridgePort: asNumber(process.env.ARR_BRIDGE_PORT, 8282),
   // Optional staging path visible to Radarr/Sonarr. The default preserves the
   // historical path under MOUNT_BASE.
   arrDownloadsPath: process.env.ARR_DOWNLOADS_PATH || "",
   // --- Stremio Addon Server (expose SchröDrive as an addon) ---
   stremioAddonEnabled: String(process.env.STREMIO_ADDON_ENABLED ?? "false").toLowerCase() === "true",
-  stremioAddonPort: Number(process.env.STREMIO_ADDON_PORT || 7000),
+  stremioAddonPort: asNumber(process.env.STREMIO_ADDON_PORT, 7000),
   // --- Torrent Repair ---
   enableRepair: String(process.env.ENABLE_REPAIR ?? "true").toLowerCase() !== "false",
-  repairMaxAttempts: Number(process.env.REPAIR_MAX_ATTEMPTS || 3),
+  repairMaxAttempts: asNumber(process.env.REPAIR_MAX_ATTEMPTS, 3),
   // Torrents the WebDAV bridge finds dead (every file answering errors) get the same repair as
   // provider-dead ones before a replacement is searched for: re-add on the same provider, then
   // the same magnet on another provider. Off by default.
   bridgeDeadRepair: String(process.env.BRIDGE_DEAD_REPAIR ?? "false").toLowerCase() === "true",
   // Pre-emptive repair: detect stalling torrents before they die
   preemptiveRepairEnabled: String(process.env.PREEMPTIVE_REPAIR ?? "true").toLowerCase() !== "false",
-  preemptiveRepairStallMinutes: Number(process.env.PREEMPTIVE_REPAIR_STALL_MIN || 30),
+  preemptiveRepairStallMinutes: asNumber(process.env.PREEMPTIVE_REPAIR_STALL_MIN, 30),
   // --- Data Directory & Database ---
   dataDir: process.env.DATA_DIR || './data',
   dbPath: process.env.DB_PATH || path.join(process.env.DATA_DIR || './data', 'schrodrive.db'),
@@ -345,7 +345,7 @@ export const config = {
   /** Google Drive API key (for public folder access — no OAuth needed). */
   gdriveApiKey: process.env.GDRIVE_API_KEY || '',
   /** Port for the Cloud Links WebDAV bridge. */
-  cloudLinksBridgePort: Number(process.env.CLOUD_LINKS_PORT || 9121),
+  cloudLinksBridgePort: asNumber(process.env.CLOUD_LINKS_PORT, 9121),
 
   // =========================================================================
   // External WebDAV Mounts — Mount third-party WebDAV servers
