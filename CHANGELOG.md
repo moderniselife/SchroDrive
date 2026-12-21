@@ -5,7 +5,8 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
-### Unreleased
+### Version [0.15.2] - 2026-12-21
+*Status: malformed config values fall back to their defaults, and pre-emptive repair catches torrents stuck at 0%*
 
 ### Fixed 🐛
 - **Numeric config values became NaN for a malformed env var** (`src/core/config.ts`): eight values were read with raw `Number(process.env.X || default)`, so a non-numeric env value (e.g. `REPAIR_MAX_ATTEMPTS=abc`) produced NaN instead of the fallback, and a NaN repair cap, stall window or port broke the code that uses them. They now use `asNumber()`, the helper every other numeric config value already uses, so a malformed value falls back to the default. No behaviour change for valid or unset values
