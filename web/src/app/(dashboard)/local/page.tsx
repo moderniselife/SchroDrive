@@ -4,6 +4,7 @@ import { useRef, useState } from "react"
 import useSWR from "swr"
 import { toast } from "sonner"
 import { FileUp, Lock, Pause, Play, Plus, Trash2 } from "lucide-react"
+import { DelugeImport } from "@/components/deluge-import"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -22,6 +23,7 @@ interface Torrent {
   size: number
   done: number
   finished: boolean
+  imported: boolean
   uploaded: number
   ratio: number
   rule: { ratio: number | null; minutes: number | null }
@@ -123,7 +125,10 @@ export default function LocalTorrentsPage() {
 
   return (
     <div className="space-y-6">
-      {header}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        {header}
+        <DelugeImport onDone={() => mutate()} />
+      </div>
 
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
@@ -209,7 +214,7 @@ export default function LocalTorrentsPage() {
           <DialogHeader>
             <DialogTitle>Remove this torrent?</DialogTitle>
             <DialogDescription>
-              {removing?.name}. It stops seeding.{removing?.finished ? " Its files can stay in the library, or be deleted for good." : " What was downloaded so far is deleted."}
+              {removing?.name}. It stops seeding.{removing?.finished ? removing.imported ? " Its files are still where Deluge put them. They can stay there, or be deleted for good." : " Its files can stay in the library, or be deleted for good." : " What was downloaded so far is deleted."}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

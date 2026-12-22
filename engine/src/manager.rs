@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, bail};
 use bytes::Bytes;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerOptions, Magnet, ManagedTorrent, Session,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions, Magnet, ManagedTorrent, Session,
     SessionOptions, SessionPersistenceConfig, TorrentStatsState, api::TorrentIdOrHash,
     dht::{DhtPersistenceConfig, Id20}, limits::LimitsConfig, torrent_from_bytes,
 };
@@ -62,6 +62,10 @@ struct Entry {
     library: Option<PathBuf>,
     #[serde(default)]
     hard_linked: bool,
+    /// Brought over from another client: the files where that client keeps them. `library` is then
+    /// that place too, and nothing is put in our own library.
+    #[serde(default)]
+    originals: Vec<PathBuf>,
     #[serde(skip)]
     counter: Counter,
     #[serde(skip)]
@@ -110,6 +114,8 @@ pub struct View {
     pub peers: usize,
     pub added_at: u64,
     pub completed_at: Option<u64>,
+    /// Came from another client, and its files are still where that client put them.
+    pub imported: bool,
     /// Where the finished files are.
     pub path: Option<PathBuf>,
     pub files: Vec<FileView>,
@@ -126,6 +132,22 @@ pub struct AddRequest {
     #[serde(default)]
     pub paused: bool,
     pub rule: Option<SeedRule>,
+    /// The files are already on this machine, from another client.
+    pub existing: Option<Existing>,
+}
+
+#[derive(Deserialize)]
+pub struct Existing {
+    /// Each file of the torrent in order, or null for one that was never downloaded.
+    pub files: Vec<Option<PathBuf>>,
+    /// The torrent's file or folder, to show.
+    pub path: PathBuf,
+    #[serde(default)]
+    pub uploaded: u64,
+    #[serde(default)]
+    pub seeded_secs: u64,
+    pub added_at: Option<u64>,
+    pub completed_at: Option<u64>,
 }
 
 pub fn now() -> u64 {
@@ -147,6 +169,30 @@ fn free_space(dir: &Path) -> Option<u64> {
             st.f_bavail as u64 * st.f_frsize as u64
         })
     }
+}
+
+/// Puts another client's files where we seed from, as links, so nothing is copied and that client's
+/// own files stay where they are. Returns whether they are all hard links.
+fn link_existing(data: &Path, files: &[(PathBuf, u64, Option<PathBuf>)]) -> anyhow::Result<bool> {
+    let mut hard = true;
+    for (rel, len, from) in files {
+        let Some(from) = from else { continue };
+        if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            bail!("unsafe file name in torrent: {}", rel.display());
+        }
+        let from = std::fs::canonicalize(from).with_context(|| format!("can't find {}", from.display()))?;
+        let meta = std::fs::metadata(&from)?;
+        if !meta.is_file() || meta.len() != *len {
+            bail!("{} isn't the finished file", from.display());
+        }
+        let to = data.join(rel);
+        std::fs::create_dir_all(to.parent().context("no parent folder")?)?;
+        if std::fs::hard_link(&from, &to).is_err() {
+            hard = false;
+            std::os::unix::fs::symlink(&from, &to).with_context(|| format!("can't link {}", to.display()))?;
+        }
+    }
+    Ok(hard)
 }
 
 /// Links the finished files into the library. Hard links where the disk allows it, else symlinks.
@@ -288,6 +334,37 @@ impl Manager {
             (None, None) => bail!("send a magnet link or a .torrent file"),
         };
         let key = hash.as_string();
+        if self.state.lock().await.entries.contains_key(&hash) {
+            return Ok(key);
+        }
+        let mut options = self.options(&hash, r.paused);
+        let mut hard_linked = false;
+        if let Some(x) = &r.existing {
+            let bytes = file.clone().context("existing files need the .torrent file")?;
+            let listed = self.session.add_torrent(
+                AddTorrent::from_bytes(Bytes::from(bytes)),
+                Some(AddTorrentOptions { list_only: true, ..self.options(&hash, true) }),
+            ).await.context("can't read the torrent's files")?;
+            let AddTorrentResponse::ListOnly(l) = listed else { bail!("already added") };
+            let details: Vec<_> = l.info.iter_file_details().map(|f| (f.filename.to_pathbuf(), f.len, f.attrs().padding)).collect();
+            if details.len() != x.files.len() {
+                bail!("the torrent has {} files, but {} were given", details.len(), x.files.len());
+            }
+            if details.iter().zip(&x.files).any(|(d, f)| !d.2 && f.is_none()) {
+                options.only_files = Some(details.iter().zip(&x.files).enumerate().filter(|(_, (d, f))| d.2 || f.is_some()).map(|(i, _)| i).collect());
+            }
+            let links: Vec<_> = details.into_iter().zip(&x.files).map(|((p, len, _), f)| (p, len, f.clone())).collect();
+            let data = self.data_dir(&hash);
+            let _ = tokio::fs::remove_dir_all(&data).await; // left over from an attempt that failed
+            let (to, l) = (data.clone(), links);
+            match tokio::task::spawn_blocking(move || link_existing(&to, &l)).await? {
+                Ok(hard) => hard_linked = hard,
+                Err(e) => {
+                    let _ = tokio::fs::remove_dir_all(&data).await;
+                    return Err(e);
+                }
+            }
+        }
         {
             let mut st = self.state.lock().await;
             if st.entries.contains_key(&hash) {
@@ -298,14 +375,15 @@ impl Manager {
                 magnet: if file.is_none() { r.magnet.clone() } else { None },
                 category: r.category,
                 private,
-                added_at: now(),
-                completed_at: None,
-                uploaded: 0,
-                seeded_secs: 0,
+                added_at: r.existing.as_ref().and_then(|x| x.added_at).unwrap_or_else(now),
+                completed_at: r.existing.as_ref().map(|x| x.completed_at.unwrap_or_else(now)),
+                uploaded: r.existing.as_ref().map_or(0, |x| x.uploaded),
+                seeded_secs: r.existing.as_ref().map_or(0, |x| x.seeded_secs),
                 rule: r.rule,
                 hold: r.paused.then_some(Hold::User),
-                library: None,
-                hard_linked: false,
+                library: r.existing.as_ref().map(|x| x.path.clone()),
+                hard_linked,
+                originals: r.existing.map(|x| x.files.into_iter().flatten().collect()).unwrap_or_default(),
                 counter: Counter::default(),
                 error: None,
             });
@@ -313,7 +391,7 @@ impl Manager {
         }
         self.save().await;
         if let Some(b) = file {
-            let add = self.session.add_torrent(AddTorrent::from_bytes(Bytes::from(b)), Some(self.options(&hash, r.paused))).await;
+            let add = self.session.add_torrent(AddTorrent::from_bytes(Bytes::from(b)), Some(options)).await;
             if let Err(e) = add {
                 let mut st = self.state.lock().await;
                 st.entries.remove(&hash);
@@ -385,7 +463,7 @@ impl Manager {
                 dirty = true;
             }
             // Rules
-            if e.hold.is_none() && e.library.is_some() && self.rule(e).reached(ratio(e.uploaded, s.total_bytes), e.seeded_secs) {
+            if e.hold.is_none() && s.finished && e.library.is_some() && self.rule(e).reached(ratio(e.uploaded, s.total_bytes), e.seeded_secs) {
                 tracing::info!("seeded enough: {} (ratio {:.2})", e.name, ratio(e.uploaded, s.total_bytes));
                 e.hold = Some(Hold::Seeded);
                 dirty = true;
@@ -483,7 +561,26 @@ impl Manager {
         if files || (e.library.is_some() && e.hard_linked) {
             let _ = tokio::fs::remove_dir_all(&data).await;
         }
-        if files && let Some(lib) = &e.library {
+        if files && !e.originals.is_empty() {
+            // Only the torrent's own files, then folders that are empty without them. Its folder
+            // may hold other things
+            for f in &e.originals {
+                if let Err(err) = tokio::fs::remove_file(f).await && err.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!("can't delete {}: {err}", f.display());
+                }
+            }
+            if let Some(root) = &e.library {
+                for f in &e.originals {
+                    let mut dir = f.parent();
+                    while let Some(d) = dir.filter(|d| d.starts_with(root)) {
+                        if tokio::fs::remove_dir(d).await.is_err() {
+                            break;
+                        }
+                        dir = d.parent();
+                    }
+                }
+            }
+        } else if files && let Some(lib) = &e.library {
             let _ = tokio::fs::remove_dir_all(lib).await;
         }
         Ok(())
@@ -568,6 +665,7 @@ impl Manager {
             peers: live.map_or(0, |l| l.snapshot.peer_stats.live as usize),
             added_at: e.added_at,
             completed_at: e.completed_at,
+            imported: !e.originals.is_empty(),
             path: e.library.clone(),
             files,
         }

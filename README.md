@@ -1089,6 +1089,7 @@ Manage them under **Local Torrents** in the web GUI, or through the API:
 
 | Method | Path | What it does |
 |--------|------|--------------|
+| `POST` | `/api/local-torrents/import` | Import from Deluge: `{ "config", "from", "to", "dry_run" }`. `GET` says how far it is |
 | `GET` | `/api/local-torrents` | Every local torrent, free space and limits |
 | `POST` | `/api/local-torrents` | Add `{ "magnet" }` or `{ "torrent" }` (a base64 `.torrent` file) |
 | `POST` | `/api/local-torrents/:hash/pause`, `/resume` | Pause or resume |
@@ -1113,6 +1114,17 @@ Manage them under **Local Torrents** in the web GUI, or through the API:
 | `LOCAL_TORRENTS_MIN_FREE_GB` | `20` | Hold downloads when less than this is free |
 | `LOCAL_TORRENTS_STATE_DIR` | `torrents/` beside the database | The client's own records |
 | `LOCAL_TORRENTS_API_PORT` | `8283` | Port SchröDrive talks to it on, on this machine only |
+
+### Moving over from Deluge
+
+Everything Deluge has finished can be seeded by SchröDrive from the files where they are now: nothing is downloaded again, and upload totals, seeding time, labels, renames, trackers and paused torrents come along.
+
+1. Give SchröDrive's container Deluge's config folder and its downloads, for example `-v /path/to/deluge/config:/deluge:ro -v /path/to/downloads:/downloads`. If both containers see the downloads at the same path, nothing else is needed.
+2. Set `LOCAL_TORRENTS_RATIO` and `LOCAL_TORRENTS_SEED_MINUTES` to what you want first: a public torrent that is already past them stops seeding as soon as it is imported.
+3. Stop Deluge, so its totals are saved and nothing is seeded twice.
+4. Open **Local Torrents → Import from Deluge**, press **Check** to see what would happen, then **Import**.
+
+SchröDrive checks every file before seeding it, so a big collection takes a while. Torrents still downloading in Deluge are skipped, and nothing in Deluge's config folder is changed. With downloads on the same disk as `LOCAL_TORRENTS_DIR` the files are hard-linked; on another disk they are symlinked, so keep them where they are.
 
 **Good to know**
 

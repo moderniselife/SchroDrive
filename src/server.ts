@@ -25,6 +25,7 @@ import { recentRepairs } from "./services/plexRepair";
 import { runDoctor, formatDoctor } from "./services/doctor";
 import { checkUpdateSafety } from "./services/updateGuard";
 import express from "express";
+import { delugeImportStatus, importDeluge, startDelugeImport } from "./services/delugeImport";
 import { LocalTorrentsError, addLocal, listLocal, localStatus, localTorrentsOn, pauseLocal, removeLocal, resumeLocal, setLocalLimits, setLocalRule } from "./services/localTorrents";
 import cors from "cors";
 import fs from "fs";
@@ -1015,6 +1016,19 @@ export function startServer() {
 
   /** PUT /api/local-torrents/limits — `{ down_kbps?, up_kbps? }`, 0 for unlimited. Lasts until a restart. */
   app.put("/api/local-torrents/limits", local(async (req) => ({ status: await setLocalLimits(req.body || {}) })));
+
+  /**
+   * POST /api/local-torrents/import — Brings torrents over from Deluge: `{ config, from?, to?, dry_run?, force? }`.
+   * A dry run answers what would happen; otherwise it runs in the background, and GET says how far it is.
+   */
+  app.post("/api/local-torrents/import", local(async (req) => {
+    if (!localTorrentsOn()) throw new LocalTorrentsError("Local torrents are off (LOCAL_TORRENTS_ENABLED)", 503);
+    const { config: folder, from, to, dry_run, force } = req.body || {};
+    if (!folder) throw new LocalTorrentsError("Say which folder is Deluge's config folder", 400);
+    const options = { config: String(folder), from: String(from || ""), to: String(to || ""), force: force === true };
+    return dry_run === true ? { results: await importDeluge({ ...options, dryRun: true }) } : { import: await startDelugeImport(options) };
+  }));
+  app.get("/api/local-torrents/import", local(async () => ({ import: delugeImportStatus() })));
 
   app.post("/api/local-torrents/:hash/pause", local(async (req) => { await pauseLocal(String(req.params.hash)); return {}; }));
   app.post("/api/local-torrents/:hash/resume", local(async (req) => { await resumeLocal(String(req.params.hash)); return {}; }));

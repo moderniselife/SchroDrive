@@ -10,6 +10,7 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 
 ### Added ✨
 - **Local torrents** (`engine/`, `src/services/localTorrents.ts`, `src/services/localFallback.ts`, off by default): SchroDrive's own torrent client, in Rust on rqbit's protocol library. With `LOCAL_TORRENTS_ENABLED=true`, a torrent every provider refuses, or that makes no progress on debrid for `LOCAL_FALLBACK_MINUTES`, is downloaded to disk. Private torrents are only ever downloaded locally. Has seeding limits (separate for private torrents), speed limits, a free-space guard and a VPN interface lock, a Local Torrents page in the web GUI and `/api/local-torrents`. See README → Local Torrents
+- **Import from Deluge** (`src/services/delugeImport.ts`, Local Torrents page, `POST /api/local-torrents/import`): finished torrents carry on seeding from the files where they are, with their upload totals, seeding time, labels, renames, trackers and paused state. Has a check that changes nothing, and never writes to Deluge's folder
 - **`.torrent` uploads on the *arr bridge** (`src/services/arrBridge.ts`): Radarr and Sonarr can now send a `.torrent` file; it was dropped and the add failed. It goes to the debrid providers that take files. A private one is refused (415) unless local torrents are on, so it can't end up on debrid
 - Pause, resume, delete, speeds and ratios on the *arr bridge are real for local torrents. For debrid nothing changes
 

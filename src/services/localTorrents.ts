@@ -42,6 +42,8 @@ export interface LocalTorrent {
   peers: number;
   added_at: number;
   completed_at: number | null;
+  /** Came from another client; its files are still where that client put them. */
+  imported: boolean;
   path: string | null;
   files: Array<{ path: string; size: number; done: number }>;
 }
@@ -175,8 +177,19 @@ const hashPath = (hash: string): string => {
   return `/torrents/${hash.toLowerCase()}`;
 };
 
+/** Files another client already downloaded. Times are in seconds. */
+export interface ExistingFiles {
+  /** Each file of the torrent in order, or null for one that was never downloaded. */
+  files: Array<string | null>;
+  path: string;
+  uploaded: number;
+  seeded_secs: number;
+  added_at?: number;
+  completed_at?: number;
+}
+
 /** Adds a magnet or a .torrent file; one it already has is left as it is. Returns its hash. */
-export async function addLocal(source: string | Buffer, opts: { name?: string; category?: string; paused?: boolean } = {}): Promise<string> {
+export async function addLocal(source: string | Buffer, opts: { name?: string; category?: string; paused?: boolean; existing?: ExistingFiles } = {}): Promise<string> {
   const from = Buffer.isBuffer(source) ? { torrent: source.toString('base64') } : { magnet: source };
   return (await call<{ hash: string }>('POST', '/torrents', { ...from, ...opts })).hash;
 }
