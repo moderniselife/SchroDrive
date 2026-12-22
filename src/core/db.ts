@@ -264,6 +264,14 @@ function runMigrations(database: Database): void {
       state_json TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS local_fallback (
+      hash TEXT PRIMARY KEY,
+      magnet TEXT NOT NULL,
+      name TEXT,
+      submissions TEXT NOT NULL,
+      progress REAL NOT NULL DEFAULT 0,
+      check_at INTEGER NOT NULL
+    )`,
     `CREATE TABLE IF NOT EXISTS organizer_reviews (
       id TEXT PRIMARY KEY,
       source_path TEXT NOT NULL,

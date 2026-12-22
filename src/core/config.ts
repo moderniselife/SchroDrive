@@ -287,6 +287,29 @@ export const config = {
   // Optional staging path visible to Radarr/Sonarr. The default preserves the
   // historical path under MOUNT_BASE.
   arrDownloadsPath: process.env.ARR_DOWNLOADS_PATH || "",
+  // --- Local torrents (SchroDrive's own torrent client, for what debrid can't get) ---
+  localTorrentsEnabled: String(process.env.LOCAL_TORRENTS_ENABLED ?? "false").toLowerCase() === "true",
+  localTorrentsBin: process.env.LOCAL_TORRENTS_BIN || "/usr/local/bin/schrodrive-torrents",
+  /** Defaults to MOUNT_BASE/local. Finished files are in its library/ folder. */
+  localTorrentsDir: process.env.LOCAL_TORRENTS_DIR || "",
+  /** Defaults to torrents/ beside the database. */
+  localTorrentsStateDir: process.env.LOCAL_TORRENTS_STATE_DIR || "",
+  localTorrentsApiPort: asNumber(process.env.LOCAL_TORRENTS_API_PORT, 8283),
+  localTorrentsPort: asNumber(process.env.LOCAL_TORRENTS_PORT, 51413),
+  /** Network interface all torrent traffic must use, e.g. a VPN's tun0 or wg0. Nothing runs without it. */
+  localTorrentsInterface: (process.env.LOCAL_TORRENTS_INTERFACE || "").trim(),
+  /** Seeding stops at either limit; a negative number means never. */
+  localTorrentsRatio: asNumber(process.env.LOCAL_TORRENTS_RATIO, 1),
+  localTorrentsSeedMinutes: asNumber(process.env.LOCAL_TORRENTS_SEED_MINUTES, 1440),
+  localTorrentsPrivateRatio: asNumber(process.env.LOCAL_TORRENTS_PRIVATE_RATIO, -1),
+  localTorrentsPrivateSeedMinutes: asNumber(process.env.LOCAL_TORRENTS_PRIVATE_SEED_MINUTES, -1),
+  localTorrentsMinFreeGb: asNumber(process.env.LOCAL_TORRENTS_MIN_FREE_GB, 20),
+  localTorrentsDownKbps: asNumber(process.env.LOCAL_TORRENTS_DOWN_KBPS, 0),
+  localTorrentsUpKbps: asNumber(process.env.LOCAL_TORRENTS_UP_KBPS, 0),
+  localTorrentsDht: String(process.env.LOCAL_TORRENTS_DHT ?? "true").toLowerCase() !== "false",
+  localTorrentsUpnp: String(process.env.LOCAL_TORRENTS_UPNP ?? "false").toLowerCase() === "true",
+  /** Minutes a torrent may sit on debrid without progress before it is downloaded locally. 0 = never. */
+  localFallbackMinutes: asNumber(process.env.LOCAL_FALLBACK_MINUTES, 60),
   // --- Stremio Addon Server (expose SchröDrive as an addon) ---
   stremioAddonEnabled: String(process.env.STREMIO_ADDON_ENABLED ?? "false").toLowerCase() === "true",
   stremioAddonPort: asNumber(process.env.STREMIO_ADDON_PORT, 7000),

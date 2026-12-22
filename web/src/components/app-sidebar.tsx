@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  ArrowDownUp,
   LayoutDashboard,
   Settings,
   ScrollText,
@@ -38,6 +39,7 @@ const navigation = [
       { name: "Dashboard", href: "/", icon: LayoutDashboard },
       { name: "Downloads", href: "/activity", icon: Download },
       { name: "Torrents", href: "/torrents", icon: Magnet },
+      { name: "Local Torrents", href: "/local", icon: ArrowDownUp },
     ],
   },
   {

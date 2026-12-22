@@ -28,6 +28,15 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 RUN bun run build
 
+# ==================== Torrent Engine Build ====================
+# Compiled on the build machine for each target: under emulation it would take an hour.
+FROM --platform=$BUILDPLATFORM rust:1-bookworm AS engine
+ARG TARGETARCH
+ARG BUILDARCH
+WORKDIR /engine
+COPY engine/ ./
+RUN sh ./build-for.sh "${TARGETARCH:-$(dpkg --print-architecture)}" "${BUILDARCH:-$(dpkg --print-architecture)}" /schrodrive-torrents
+
 # ==================== Final Runner ====================
 FROM oven/bun:latest AS runner
 WORKDIR /app
@@ -60,6 +69,9 @@ COPY --from=web-build /app/web/.next ./web/.next
 COPY --from=web-build /app/web/public ./web/public
 COPY --from=web-build /app/web/package.json ./web/
 COPY --from=web-build /app/web/node_modules ./web/node_modules
+
+# SchroDrive's own torrent client (off unless LOCAL_TORRENTS_ENABLED=true)
+COPY --from=engine /schrodrive-torrents /usr/local/bin/schrodrive-torrents
 
 # Keep the small, frequently changing backend artifact last.
 COPY --from=build /app/dist ./dist

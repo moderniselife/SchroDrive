@@ -1069,6 +1069,60 @@ deletion transition.
 
 ---
 
+## 🧲 Local Torrents (replaces Deluge, qBittorrent, Transmission)
+
+SchröDrive has its own torrent client, for what debrid can't do. Off by default.
+
+- **Debrid first.** A torrent every provider refuses, or that sits on debrid without progress for `LOCAL_FALLBACK_MINUTES`, is downloaded to your disk instead. Torrents that are legally blocked (451) are not.
+- **Private torrents stay private.** A `.torrent` file marked private is only ever downloaded locally, never sent to a debrid service, and finds peers only through its own tracker.
+- **Seeding rules.** Stop at a ratio or a time, whichever comes first, with separate rules for private torrents. Totals survive restarts.
+- **VPN lock.** With `LOCAL_TORRENTS_INTERFACE` set, all peer and tracker traffic uses that interface, and nothing runs while it is down.
+- **Works with everything already set up.** Radarr, Sonarr and Tachyon keep talking to SchröDrive as before. Finished files are in `MOUNT_BASE/local/library`, which the organizer also reads.
+
+```env
+LOCAL_TORRENTS_ENABLED=true
+LOCAL_TORRENTS_DIR=/downloads        # a real disk with room, mounted at the same path in Radarr/Sonarr
+LOCAL_TORRENTS_INTERFACE=wg0         # optional: your VPN's interface
+```
+
+Manage them under **Local Torrents** in the web GUI, or through the API:
+
+| Method | Path | What it does |
+|--------|------|--------------|
+| `GET` | `/api/local-torrents` | Every local torrent, free space and limits |
+| `POST` | `/api/local-torrents` | Add `{ "magnet" }` or `{ "torrent" }` (a base64 `.torrent` file) |
+| `POST` | `/api/local-torrents/:hash/pause`, `/resume` | Pause or resume |
+| `PUT` | `/api/local-torrents/:hash/rule` | Its own seeding rule: `{ "ratio": 2, "minutes": null }`; `{}` goes back to the server's |
+| `PUT` | `/api/local-torrents/limits` | Speed limits until the next restart: `{ "down_kbps", "up_kbps" }` |
+| `DELETE` | `/api/local-torrents/:hash?files=true` | Remove it; finished files stay without `files=true` |
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LOCAL_TORRENTS_ENABLED` | `false` | Turn the torrent client on |
+| `LOCAL_TORRENTS_DIR` | `MOUNT_BASE/local` | Where files go. `data/` is what is seeded, `library/` the finished files (hard links, so no extra space) |
+| `LOCAL_FALLBACK_MINUTES` | `60` | How long a torrent may sit on debrid without progress before it is downloaded locally. `0` = never |
+| `LOCAL_TORRENTS_RATIO` | `1` | Stop seeding at this ratio. Negative = never |
+| `LOCAL_TORRENTS_SEED_MINUTES` | `1440` | Stop seeding after this long. Negative = never |
+| `LOCAL_TORRENTS_PRIVATE_RATIO` | `-1` | The same, for private torrents |
+| `LOCAL_TORRENTS_PRIVATE_SEED_MINUTES` | `-1` | The same, for private torrents |
+| `LOCAL_TORRENTS_INTERFACE` | — | Network interface all torrent traffic must use |
+| `LOCAL_TORRENTS_PORT` | `51413` | Port peers connect to (TCP). Forward it for better speeds |
+| `LOCAL_TORRENTS_UPNP` | `false` | Ask the router to forward that port. Ignored with an interface set |
+| `LOCAL_TORRENTS_DHT` | `true` | Find peers for public torrents without a tracker |
+| `LOCAL_TORRENTS_DOWN_KBPS`, `LOCAL_TORRENTS_UP_KBPS` | `0` | Speed limits, `0` = none |
+| `LOCAL_TORRENTS_MIN_FREE_GB` | `20` | Hold downloads when less than this is free |
+| `LOCAL_TORRENTS_STATE_DIR` | `torrents/` beside the database | The client's own records |
+| `LOCAL_TORRENTS_API_PORT` | `8283` | Port SchröDrive talks to it on, on this machine only |
+
+**Good to know**
+
+- Private trackers often accept only clients on their list. This one honestly calls itself `SchroDrive`, so ask your tracker before using it there.
+- Connections to peers aren't encrypted (no MSE/PE), so peers that insist on it are skipped.
+- The VPN lock covers torrent traffic, not the system's DNS lookups of tracker names. Use your VPN's DNS if that matters.
+- With Radarr or Sonarr in containers, `LOCAL_TORRENTS_DIR` must be mounted at the same path in both.
+
+---
+
 ## 🎬 *arr Bridge Setup (Radarr/Sonarr)
 
 SchröDrive's built-in *arr bridge replaces external tools like Decypharr or RDT-Client. It exposes a fake qBittorrent API that Radarr and Sonarr connect to as a "download client".

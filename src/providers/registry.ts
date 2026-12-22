@@ -7,6 +7,28 @@ import { config } from '../core/config';
 import { base32ToHex } from '../core/utils';
 import type { DebridProvider, AddStrategy, AddMagnetResult } from './index';
 import { isKnownMagnet, addKnownMagnet } from '../core/db';
+import { readTorrentFile, magnetFor, type TorrentFileInfo } from '../core/torrentFile';
+import { addLocal, localTorrentsOn } from '../services/localTorrents';
+import { watchDebrid } from '../services/localFallback';
+
+type AddResults = Array<{ provider: string; success: boolean; result?: AddMagnetResult; error?: string }>;
+
+/** Adds to our own torrent client, recording the outcome beside the providers'. */
+async function addToLocal(source: string | Buffer, name: string | undefined, results: AddResults): Promise<void> {
+  try {
+    const hash = await addLocal(source, { name });
+    addKnownMagnet(hash, name, 'local');
+    results.push({ provider: 'local', success: true, result: { id: hash } });
+    console.log(`[${new Date().toISOString()}][registry] ✅ downloading locally`, { name });
+  } catch (err: any) {
+    results.push({ provider: 'local', success: false, error: err?.message || String(err) });
+    console.error(`[${new Date().toISOString()}][registry] ❌ could not download locally`, { name, error: err?.message });
+  }
+}
+
+const accepted = (results: AddResults) => results
+  .filter((r) => r.success && r.result?.id && r.provider !== 'local')
+  .map((r) => ({ provider: r.provider, id: String(r.result!.id) }));
 
 /** Extracts the infohash from a magnet URI. Supports 40-char hex and 32-char base32. */
 function extractInfoHash(magnet: string): string | null {
@@ -408,6 +430,13 @@ class ProviderRegistry {
       }
     }
 
+    // Debrid first: our own client takes what no provider would. Legally blocked torrents were
+    // dealt with above and are not picked up again here.
+    if (localTorrentsOn() && !legallyBlocked) {
+      if (!results.some((r) => r.success)) await addToLocal(magnet, name, results);
+      else if (infoHash) watchDebrid(infoHash, magnet, name, accepted(results));
+    }
+
     return { results };
   }
 
@@ -454,6 +483,29 @@ class ProviderRegistry {
       return { results: [{ provider: 'registry', success: false, error }] };
     }
 
+    return this.addTorrentFileWithStrategy(fileBuffer, name, strategy);
+  }
+
+  /**
+   * Uploads a .torrent file using the configured strategy. With local torrents on, a private one
+   * only ever goes to our own client: sending it to a debrid service gets tracker accounts banned.
+   */
+  async addTorrentFileWithStrategy(
+    fileBuffer: Buffer,
+    name: string,
+    strategy: AddStrategy = 'all',
+  ): Promise<{ results: AddResults }> {
+    const results: AddResults = [];
+    let info: TorrentFileInfo | undefined;
+    let legallyBlocked = false;
+    if (localTorrentsOn()) {
+      try { info = readTorrentFile(fileBuffer); } catch { /* let the providers judge it */ }
+      if (info?.private) {
+        await addToLocal(fileBuffer, name, results);
+        return { results };
+      }
+    }
+
     // Upload to providers using the same strategy pattern as addMagnetWithStrategy
     const providers = this.ordered();
     for (const p of providers) {
@@ -475,11 +527,17 @@ class ProviderRegistry {
         const error = err?.message || String(err);
         console.error(`[${new Date().toISOString()}][registry] ❌ Failed to upload .torrent to ${p.id}: ${error}`);
         results.push({ provider: p.id, success: false, error });
+        if (err?.response?.status === 451 || err?.status === 451) legallyBlocked = true;
 
         if (strategy === 'single') {
           break; // Only try one
         }
       }
+    }
+
+    if (localTorrentsOn() && info && !legallyBlocked) {
+      if (!results.some((r) => r.success)) await addToLocal(fileBuffer, name, results);
+      else watchDebrid(info.hash, magnetFor(info), name, accepted(results));
     }
 
     return { results };

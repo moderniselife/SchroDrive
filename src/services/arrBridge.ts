@@ -27,6 +27,9 @@ import type { AddMagnetResult, TorrentInfo, TorrentStatusResult } from '../provi
 import { sanitiseName, base32ToHex, nonOverlapping } from '../core/utils';
 import { findProviderTorrentWithStatus, shouldPollTorrent, type ProviderInventory } from './arrBridgeStatus';
 import { refreshProviderMountCache } from './mount';
+import { readTorrentFile, magnetFor } from '../core/torrentFile';
+import { listLocal, localTorrentsOn, pauseLocal, removeLocal, resumeLocal, type LocalTorrent } from './localTorrents';
+import { forgetDebrid } from './localFallback';
 
 // ===========================================================================
 // Constants
@@ -53,6 +56,7 @@ type QBitState =
   | 'uploading'     // completed + seeding (our "done" state)
   | 'stalledUP'     // completed + paused seeding
   | 'pausedUP'      // completed + fully paused
+  | 'pausedDL'      // paused before it finished (local torrents only)
   | 'error'
   | 'missingFiles'
   | 'queuedDL';
@@ -97,6 +101,21 @@ interface TrackedTorrent {
   mountScanned: boolean;
   /** Whether the provider/WebDAV+rclone refresh was requested after completion. */
   mountRefreshRequested?: boolean;
+  /** Set while our own torrent client has it: its real figures, instead of made-up ones. */
+  local?: LocalFigures;
+}
+
+interface LocalFigures {
+  done: number;
+  downBps: number;
+  upBps: number;
+  uploaded: number;
+  ratio: number;
+  seededSecs: number;
+  ratioLimit: number;
+  /** Minutes. */
+  timeLimit: number;
+  peers: number;
 }
 
 // ===========================================================================
@@ -246,6 +265,56 @@ export async function createStableSymlink(sourcePath: string, symlinkPath: strin
 }
 
 // ===========================================================================
+// Local torrents
+// ===========================================================================
+
+/** qBittorrent's name for a local torrent's state. */
+export function localQbitState(t: Pick<LocalTorrent, 'state' | 'finished' | 'path'>): QBitState {
+  const ready = t.finished && Boolean(t.path);
+  switch (t.state) {
+    case 'error': return 'error';
+    case 'seeding': return ready ? 'uploading' : 'downloading';
+    case 'done': return 'pausedUP';
+    case 'paused': return ready ? 'pausedUP' : 'pausedDL';
+    case 'disk_full': return 'stalledDL';
+    default: return 'downloading';
+  }
+}
+
+/** Copies what our own client knows onto the torrents *arr asked for. */
+export async function syncLocalTorrents(): Promise<void> {
+  if (!localTorrentsOn() || tracked.size === 0) return;
+  let list: LocalTorrent[];
+  try { list = await listLocal(); } catch { return; /* keep the last known state */ }
+  for (const l of list) {
+    const t = tracked.get(l.hash.toUpperCase());
+    if (!t) continue;
+    const before = stateFingerprint(t);
+    t.state = localQbitState(l);
+    t.size = l.size || t.size;
+    // Never 100% before the files are where contentPath says
+    const ready = l.finished && Boolean(l.path);
+    t.progress = ready ? 1 : l.size ? Math.min(l.done / l.size, 0.999) : 0;
+    t.mountScanned = true; // nothing to look for on the debrid mounts
+    t.files = l.files.map((f) => ({ name: f.path, size: f.size, path: l.path ? path.join(l.path, f.path) : '' }));
+    if (ready && l.path) {
+      t.contentPath = l.path;
+      t.savePath = path.dirname(l.path);
+      t.completionOn = l.completed_at ?? t.completionOn;
+    }
+    t.local = {
+      done: l.done, downBps: l.down_bps, upBps: l.up_bps, uploaded: l.uploaded, ratio: l.ratio,
+      seededSecs: l.seeded_secs, peers: l.peers,
+      // *arr removes a finished torrent once its limit is met. "done" means ours was, whichever
+      // limit it was, so say so in the terms *arr checks
+      ratioLimit: l.state === 'done' ? 0 : l.rule.ratio ?? -1,
+      timeLimit: l.rule.minutes ?? -1,
+    };
+    if (before !== stateFingerprint(t)) persistTrackedTorrent(t);
+  }
+}
+
+// ===========================================================================
 // Debrid Status Polling
 // ===========================================================================
 
@@ -254,6 +323,7 @@ export async function createStableSymlink(sourcePath: string, symlinkPath: strin
  * still downloading. Updates progress and state accordingly.
  */
 export async function pollDebridStatus(): Promise<void> {
+  await syncLocalTorrents();
   const pending = [...tracked.values()].filter(
     shouldPollTorrent,
   );
@@ -558,13 +628,13 @@ function handleLogin(_req: Request, res: Response): void {
 }
 
 /**
- * Parse qBittorrent's multipart form requests without buffering file uploads.
+ * Parse qBittorrent's multipart form requests, keeping uploaded .torrent files.
  *
  * Radarr and Sonarr switch from urlencoded data to multipart when the magnet
- * URI is larger than their form-data threshold.  The qBittorrent endpoint is
- * field-oriented for the URL path, so PR0 only collects fields and drains any
- * file stream; it deliberately does not claim to support `.torrent` uploads.
+ * URI is larger than their form-data threshold, and to send .torrent files.
  */
+type TorrentUpload = Request & { torrentFiles?: Buffer[] };
+
 function parseMultipartForm(req: Request, res: Response, next: (err?: unknown) => void): void {
   if (!req.is('multipart/form-data')) {
     next();
@@ -589,6 +659,7 @@ function parseMultipartForm(req: Request, res: Response, next: (err?: unknown) =
   }
 
   const body: Record<string, string | string[]> = {};
+  const files: Buffer[] = [];
   const addField = (name: string, value: string): void => {
     const previous = body[name];
     if (previous === undefined) body[name] = value;
@@ -602,13 +673,20 @@ function parseMultipartForm(req: Request, res: Response, next: (err?: unknown) =
     completed = true;
     if (err) return next(err);
     req.body = body;
+    (req as TorrentUpload).torrentFiles = files;
     next();
   };
 
   parser.on('field', (name, value) => addField(name, value));
-  // Drain unexpected file parts so the request can complete without creating
-  // temporary files. Binary `.torrent` upload remains intentionally unsupported.
-  parser.on('file', (_name, file) => file.resume());
+  // .torrent files arrive in "torrents" and stay in memory; anything else is drained
+  parser.on('file', (name, file) => {
+    if (name !== 'torrents') { file.resume(); return; }
+    const chunks: Buffer[] = [];
+    let cut = false;
+    file.on('data', (c: Buffer) => chunks.push(c));
+    file.on('limit', () => { cut = true; });
+    file.on('close', () => { if (!cut) files.push(Buffer.concat(chunks)); });
+  });
   // Busboy can emit limit events instead of error for exceeded limits — ensure we still continue.
   parser.on('fieldsLimit', () => console.warn(`${LOG_PREFIX} multipart fields limit exceeded`));
   parser.on('filesLimit', () => console.warn(`${LOG_PREFIX} multipart files limit exceeded`));
@@ -668,15 +746,26 @@ async function handleAddTorrent(req: Request, res: Response): Promise<void> {
     const tags = req.body?.tags as string || '';
     const savePath = req.body?.savepath as string || getDownloadsPath();
 
-    if (!urls) {
+    const files = (req as TorrentUpload).torrentFiles || [];
+    if (!urls && files.length === 0) {
       res.status(400).send('No URLs provided');
       return;
     }
 
     // Split by newline — Radarr sends one magnet per request usually
-    const magnets = urls.split('\n').map((s: string) => s.trim()).filter(Boolean);
+    const wanted: Array<{ magnet: string; file?: Buffer }> = (urls || '')
+      .split('\n').map((s: string) => s.trim()).filter(Boolean).map((magnet) => ({ magnet }));
+    for (const file of files) {
+      const info = readTorrentFile(file);
+      if (info.private && !localTorrentsOn()) {
+        console.warn(`${LOG_PREFIX} Refused private torrent "${info.name}": it must not go to debrid, and local torrents are off`);
+        res.status(415).send('Private torrents need LOCAL_TORRENTS_ENABLED=true');
+        return;
+      }
+      wanted.push({ magnet: magnetFor(info), file });
+    }
 
-    for (const magnet of magnets) {
+    for (const { magnet, file } of wanted) {
       const hash = extractInfoHash(magnet);
       if (!hash) {
         console.warn(`${LOG_PREFIX} Could not extract info hash from magnet — skipping`);
@@ -717,7 +806,7 @@ async function handleAddTorrent(req: Request, res: Response): Promise<void> {
 
       // Submit to debrid providers in background (don't block the response)
       const addStrategy = config.addStrategy || 'all';
-      registry.addMagnetWithStrategy(magnet, name, addStrategy)
+      (file ? registry.addTorrentFileWithStrategy(file, name, addStrategy) : registry.addMagnetWithStrategy(magnet, name, addStrategy))
         .then(({ results }) => {
           torrent.providerResults = results.map((r) => ({
             provider: r.provider,
@@ -749,7 +838,8 @@ async function handleAddTorrent(req: Request, res: Response): Promise<void> {
 }
 
 /** GET /api/v2/torrents/info — Returns the list of all tracked torrents. */
-function handleTorrentInfo(req: Request, res: Response): void {
+async function handleTorrentInfo(req: Request, res: Response): Promise<void> {
+  await syncLocalTorrents();
   const filter = req.query.filter as string | undefined;
   const category = req.query.category as string | undefined;
   const hashes = req.query.hashes as string | undefined;
@@ -833,6 +923,22 @@ function handleTorrentInfo(req: Request, res: Response): void {
     uploaded: 0,
     uploaded_session: 0,
     upspeed: 0,
+    ...(t.local && {
+      amount_left: Math.max(0, t.size - t.local.done),
+      completed: t.local.done,
+      downloaded: t.local.done,
+      dlspeed: t.local.downBps,
+      upspeed: t.local.upBps,
+      eta: t.progress >= 1 ? 0 : t.local.downBps > 0 ? Math.ceil((t.size - t.local.done) / t.local.downBps) : 8640000,
+      num_complete: 0,
+      num_seeds: 0,
+      num_leechs: t.local.peers,
+      ratio: t.local.ratio,
+      ratio_limit: t.local.ratioLimit,
+      seeding_time: t.local.seededSecs,
+      seeding_time_limit: t.local.timeLimit,
+      uploaded: t.local.uploaded,
+    }),
   }));
 
   res.json(response);
@@ -910,7 +1016,7 @@ function handleTorrentFiles(req: Request, res: Response): void {
 }
 
 /** POST /api/v2/torrents/delete — Remove tracked torrent. */
-function handleDeleteTorrent(req: Request, res: Response): void {
+async function handleDeleteTorrent(req: Request, res: Response): Promise<void> {
   const hashes = (req.body?.hashes as string || '').toUpperCase();
   const deleteFiles = req.body?.deleteFiles === 'true' || req.body?.deleteFiles === true;
 
@@ -930,6 +1036,17 @@ function handleDeleteTorrent(req: Request, res: Response): void {
         void cleanupStagingPath(torrent.symlinkPath);
       }
 
+      forgetDebrid(hash);
+      if (torrent.local) {
+        try { await removeLocal(hash, deleteFiles); } catch (err: any) {
+          if (err?.status !== 404) {
+            console.error(`${LOG_PREFIX} Could not remove "${torrent.name}": ${err?.message}`);
+            res.status(500).send('Could not remove the torrent');
+            return;
+          }
+        }
+      }
+
       tracked.delete(hash);
       removePersistedTorrent(hash);
     }
@@ -938,14 +1055,26 @@ function handleDeleteTorrent(req: Request, res: Response): void {
   res.send('Ok.');
 }
 
+/** Applies `work` to the named torrents that our own client has. Debrid has nothing to pause. */
+async function onLocal(req: Request, res: Response, work: (hash: string) => Promise<unknown>): Promise<void> {
+  const asked = String(req.body?.hashes || '');
+  const hashes = asked === 'all' ? [...tracked.keys()] : asked.toUpperCase().split('|');
+  try {
+    for (const hash of hashes) if (tracked.get(hash)?.local) await work(hash);
+    res.send('Ok.');
+  } catch (err: any) {
+    res.status(500).send(err?.message || 'Internal server error');
+  }
+}
+
 /** POST /api/v2/torrents/pause — Pause torrent (no-op for debrid). */
-function handlePause(_req: Request, res: Response): void {
-  res.send('Ok.');
+function handlePause(req: Request, res: Response): Promise<void> {
+  return onLocal(req, res, pauseLocal);
 }
 
 /** POST /api/v2/torrents/resume — Resume torrent (no-op for debrid). */
-function handleResume(_req: Request, res: Response): void {
-  res.send('Ok.');
+function handleResume(req: Request, res: Response): Promise<void> {
+  return onLocal(req, res, resumeLocal);
 }
 
 /** POST /api/v2/torrents/setCategory — Update torrent category. */

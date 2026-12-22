@@ -2,6 +2,7 @@
 **/.next
 **/out
 data
+engine/target
 *.db
 *.sqlite
 *.sqlite3

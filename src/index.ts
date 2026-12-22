@@ -1,3 +1,5 @@
+import { startLocalTorrents, stopLocalTorrents } from "./services/localTorrents";
+import { startLocalFallback, stopLocalFallback } from "./services/localFallback";
 import { scheduleStartupDoctor } from "./services/doctor";
 import { schedulePeriodicHeal } from "./services/plexHeal";
 import { scheduleDatabaseBackups } from "./core/db";
@@ -69,8 +71,11 @@ program
       stopStrmServer().catch(() => {});
       stopCloudLinksBridge().catch(() => {});
       stopArrBridge().catch(() => {});
+      stopLocalFallback();
+      const torrentsStopped = stopLocalTorrents().catch(() => {});
       providerReconciliationWorker?.stop();
-      setTimeout(() => {
+      setTimeout(async () => {
+        await torrentsStopped;
         console.log(`[${new Date().toISOString()}][serve] Closing database and exiting...`);
         closeDb();
         process.exit(0);
@@ -153,6 +158,13 @@ program
     startStrmServer().catch((err: any) => {
       console.error(`[serve] Failed to start STRM service (non-fatal): ${err?.message}`);
     });
+
+    // Start our own torrent client
+    if (config.localTorrentsEnabled) {
+      console.log("[serve] Starting local torrents (LOCAL_TORRENTS_ENABLED=true)");
+      startLocalTorrents();
+      startLocalFallback((id) => registry.get(id));
+    }
 
     // Start *arr bridge (fake qBittorrent API for Radarr/Sonarr)
     if (config.arrBridgeEnabled) {
