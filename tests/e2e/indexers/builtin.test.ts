@@ -314,7 +314,8 @@ describe('built-in indexers', () => {
       const link = `${base}/1/download?apikey=pk&link=abc`;
       expect(withoutKey(link)).toBe(`${base}/1/download?link=abc`);
       expect(await resolveIndexerLink(withoutKey(link)!)).toMatchObject({ torrent: open.file });
-      expect(isIndexerLink('http://127.0.0.1:1/x')).toBe(false);
+      expect(isIndexerLink('http://127.0.0.1:1/1/download')).toBe(false);
+      expect(isIndexerLink(`${base}/api/v1/indexer`)).toBe(false);
     } finally { Object.assign(config, { prowlarrUrl: '', prowlarrApiKey: '' }); }
   });
 

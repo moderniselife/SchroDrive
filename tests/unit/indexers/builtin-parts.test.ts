@@ -52,6 +52,10 @@ test('dates', () => {
   expect(iso(fuzzyDate('1766448000', now))).toBe('2025-12-23T00:00:00.000Z');
   expect(iso(fuzzyDate('2 Dec 2026', now))).toBe('2026-12-02T00:00:00.000Z');
   expect(fuzzyDate('n/a', now)).toBeNull();
+  const t = Date.now();
+  fuzzyDate('9a' + ' 9a'.repeat(5000) + '!', now);
+  fuzzyDate('9'.repeat(100_000), now);
+  expect(Date.now() - t).toBeLessThan(200);
 });
 
 test('sizes and filters', () => {
@@ -73,6 +77,8 @@ test('fields from a page', () => {
   expect(row.read({ case: { 'img.free': 0, '*': 1 } }, {})).toBe('0');
   expect(row.read({ selector: ':root #u' }, {})).toBe('me');
   expect(row.read({ selector: 'i' }, {})).toBeNull();
+  const call = loadHtml('<p>x</p><p>go("a")</p>');
+  expect(pageSource(call).read({ selector: 'p:contains("go(")' }, {})).toBe('go("a")');
 });
 
 test('fields from JSON, the way Prowlarr reads it', () => {

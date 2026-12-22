@@ -1059,8 +1059,8 @@ export function startServer() {
   app.delete("/api/indexers/:id", indexers(async (req) => { removeIndexer(String(req.params.id)); return {}; }));
 
   const feedKeyOk = (key: unknown): boolean => {
-    const digest = (s: string) => crypto.createHash("sha256").update(s).digest();
-    return !!config.indexerApiKey && crypto.timingSafeEqual(digest(String(key ?? "")), digest(config.indexerApiKey));
+    const [given, wanted] = [Buffer.from(String(key ?? "")), Buffer.from(config.indexerApiKey)];
+    return wanted.length > 0 && given.length === wanted.length && crypto.timingSafeEqual(given, wanted);
   };
 
   /** GET /torznab/api — The built-in indexers as one Torznab feed, for Radarr and Sonarr. Needs INDEXER_API_KEY. */
@@ -1095,7 +1095,8 @@ export function startServer() {
       if ("magnet" in got) return res.redirect(got.magnet);
       res.type("application/x-bittorrent").send(got.torrent);
     } catch (err: any) {
-      res.status(502).type("text").send(err.message);
+      console.warn(`[${new Date().toISOString()}][torznab] ${err.message}`);
+      res.status(502).type("text").send("The tracker didn't give the torrent; SchroDrive's log says why");
     }
   });
 

@@ -32,7 +32,7 @@ export function pick($: Doc, from: Nodes, selector: string): Nodes {
     return sel ? $.root().find(sel) : $.root().children();
   }
   // `:contains("a(\"")` is a string to AngleSharp and a syntax error to css-what without escapes
-  sel = sel.replace(/:contains\((["'])((?:\\.|(?!\1).)*)\1\)/g, (_, q, t) => `:contains(${q}${t.replace(/[()]/g, '\\$&')}${q})`);
+  sel = sel.replace(/:contains\((["'])((?:\\.|(?!\1).)*)\1\)/g, (_, q, t) => `:contains(${q}${t.replace(/\\.|[()]/g, (c: string) => (c.length > 1 ? c : `\\${c}`))}${q})`);
   if (from.length && from[0] !== $.root()[0] && from.first().is(sel)) return from.first();
   return from.find(sel);
 }

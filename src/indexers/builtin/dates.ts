@@ -30,7 +30,7 @@ export function parseDate(value: string, format: string, now = new Date()): Date
     else if (/^\s/.test(m[0])) source += '\\s*';
     else source += m[0].replace(/^'|'$/g, '').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
   }
-  const match = new RegExp(`^\\s*${source}\\s*$`, 'i').exec(value);
+  const match = new RegExp(`^\\s*${source}\\s*$`, 'i').exec(value.slice(0, 200));
   if (!match) return null;
   const got: Record<string, string> = {};
   names.forEach((n, i) => { got[n] = match[i + 1]; });
@@ -59,7 +59,7 @@ export function parseDate(value: string, format: string, now = new Date()): Date
 function ago(value: string, now: Date): Date | null {
   let seconds = 0;
   let found = false;
-  for (const m of value.toLowerCase().matchAll(/(\d+(?:\.\d+)?|\ban?\b)\s*([a-z]+)/g)) {
+  for (const m of value.toLowerCase().matchAll(/(?<![\d.])(\d{1,9}(?:\.\d{1,9})?|\ban?\b) ?([a-z]+)/g)) {
     const unit = UNITS.find(([re]) => re.test(m[2]));
     if (!unit) continue;
     seconds += (/^\d/.test(m[1]) ? Number(m[1]) : 1) * unit[1];
@@ -70,7 +70,7 @@ function ago(value: string, now: Date): Date | null {
 
 /** Reads any date a tracker might show. Null when it makes no sense. */
 export function fuzzyDate(value: string, now = new Date()): Date | null {
-  const v = value.replace(/\s+/g, ' ').trim();
+  const v = value.slice(0, 200).replace(/\s+/g, ' ').trim().slice(0, 60);
   if (!v) return null;
   if (/^\d{9,10}$/.test(v)) return new Date(Number(v) * 1000);
   if (/^\d{12,13}$/.test(v)) return new Date(Number(v));
@@ -88,7 +88,9 @@ export function fuzzyDate(value: string, now = new Date()): Date | null {
   }
   if (/\bago\b/i.test(v)) return ago(v, now);
   if (clock && clock[0].trim() === v) return at(now, clock);
-  if (/^\d+(\.\d+)?\s*[a-z]+(\s*,?\s*\d+(\.\d+)?\s*[a-z]+)*$/i.test(v) && !/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(v)) return ago(v, now);
+  // "3 hours, 5 minutes": numbers each followed by a word that isn't a month
+  const bits = v.split(/[ ,]|(?<=\d)(?=[a-z])/i).filter(Boolean);
+  if (bits.length % 2 === 0 && bits.every((b, i) => (i % 2 ? /^[a-z]+$/i.test(b) && !MONTHS.includes(b.slice(0, 3).toLowerCase()) : /^\d{1,9}(\.\d{1,9})?$/.test(b)))) return ago(v, now);
   for (const f of ['yyyy-MM-dd HH:mm:ss', 'yyyy-MM-dd HH:mm', 'yyyy-MM-dd', 'MM/dd/yyyy HH:mm:ss', 'dd-MM-yyyy HH:mm', 'dd.MM.yyyy HH:mm', 'dd.MM.yyyy']) {
     const d = parseDate(v, f, now);
     if (d) return d;

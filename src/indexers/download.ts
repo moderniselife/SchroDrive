@@ -16,7 +16,11 @@ const originOf = (url: string | undefined): string | null => { try { return url 
 export function isIndexerLink(link: string): boolean {
   if (link.startsWith('indexer:')) return true;
   const origin = originOf(link);
-  return origin !== null && (origin === originOf(config.prowlarrUrl) || origin === originOf(config.jackettUrl));
+  if (origin === null) return false;
+  // Only their download addresses: they are asked with the API key, which can do far more
+  const { pathname } = new URL(link);
+  return (origin === originOf(config.prowlarrUrl) && /\/\d+\/download$/.test(pathname))
+    || (origin === originOf(config.jackettUrl) && /\/dl\/[^/]+\/?$/.test(pathname));
 }
 
 /** A link without the API key in it, so search results don't give the key away. */
