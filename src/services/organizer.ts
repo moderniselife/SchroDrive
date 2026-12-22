@@ -26,6 +26,7 @@ import { config } from "../core/config";
 import { classifyTorrent } from "../core/mediaClassifier";
 import { getConfiguredMountReadiness, getWebdavOrganiserRoots } from "./mount";
 import { parseMediaFilename, selectMediaCandidate } from "./mediaParser";
+import { localLibraryDir, localTorrentsOn } from "./localTorrents";
 import { getOrganizerReview, recordOrganizerReview, type ReviewDecision, type ReviewOverride } from "./organizerReview";
 
 // ===========================================================================
@@ -36,6 +37,7 @@ import { getOrganizerReview, recordOrganizerReview, type ReviewDecision, type Re
 const MOUNT_STOP_WORDS = new Set([
   "links", "__all__", "anime", "shows", "movies", "cloud",
   ...config.providers.map((p: string) => p.toLowerCase()),
+  ...(config.localTorrentsEnabled ? ["local", "library"] : []),
 ]);
 
 /** Classification of a media file as TV, movie, or unknown. */
@@ -1226,6 +1228,8 @@ export async function organizeOnce(opts?: { dryRun?: boolean; limit?: number }) 
       }
     }
   }
+  // Finished local torrents. Only complete files are ever in there
+  if (localTorrentsOn()) roots.push(localLibraryDir());
   const files: string[] = [];
   for (const r of roots) {
     try {

@@ -1,0 +1,27 @@
+[package]
+name = "schrodrive-torrents"
+version = "0.1.0"
+edition = "2024"
+description = "SchroDrive's own torrent client: downloads and seeds what debrid can't."
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+
+# Our copy of rqbit's tracker code: see vendor/README.md for what changed and why.
+[patch.crates-io]
+librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }

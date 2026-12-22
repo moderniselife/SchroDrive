@@ -1,0 +1,190 @@
+/**
+ * SchroDrive — Local torrents
+ *
+ * Runs SchroDrive's own torrent client (engine/, a small Rust program) and talks to it. It
+ * downloads what debrid can't get, and seeds private torrents, which are never sent to debrid.
+ * Off unless LOCAL_TORRENTS_ENABLED=true.
+ *
+ * @module services/localTorrents
+ */
+
+import { spawn, type ChildProcess } from 'child_process';
+import { randomBytes } from 'crypto';
+import path from 'path';
+import { config } from '../core/config';
+
+const LOG = '[local-torrents]';
+const RESTART_MIN_MS = 5_000;
+const RESTART_MAX_MS = 60_000;
+
+export type LocalState = 'finding' | 'checking' | 'downloading' | 'seeding' | 'paused' | 'done' | 'disk_full' | 'error';
+
+/** A seeding limit; null means that limit never stops it. */
+export interface SeedRule { ratio: number | null; minutes: number | null }
+
+export interface LocalTorrent {
+  /** Lowercase info hash. */
+  hash: string;
+  name: string;
+  state: LocalState;
+  error: string | null;
+  category: string;
+  private: boolean;
+  size: number;
+  done: number;
+  finished: boolean;
+  uploaded: number;
+  ratio: number;
+  seeded_secs: number;
+  rule: SeedRule;
+  down_bps: number;
+  up_bps: number;
+  peers: number;
+  added_at: number;
+  completed_at: number | null;
+  path: string | null;
+  files: Array<{ path: string; size: number; done: number }>;
+}
+
+let child: ChildProcess | null = null;
+let restartTimer: ReturnType<typeof setTimeout> | null = null;
+let stopping = false;
+let token = '';
+let lastExit = '';
+
+/** Where local torrents live. `library/` in it holds the finished files. */
+export function localTorrentsDir(): string {
+  return config.localTorrentsDir || path.join(config.mountBase, 'local');
+}
+
+export function localLibraryDir(): string {
+  return path.join(localTorrentsDir(), 'library');
+}
+
+export function localTorrentsOn(): boolean {
+  return config.localTorrentsEnabled;
+}
+
+/** The engine's settings, as it reads them. Nothing else from our environment is passed on. */
+function engineEnv(): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    TZ: process.env.TZ,
+    SSL_CERT_FILE: process.env.SSL_CERT_FILE,
+    SSL_CERT_DIR: process.env.SSL_CERT_DIR,
+    TORRENTS_LOG: process.env.LOCAL_TORRENTS_LOG,
+    TORRENTS_DIR: localTorrentsDir(),
+    TORRENTS_STATE_DIR: config.localTorrentsStateDir || path.join(path.dirname(config.dbPath), 'torrents'),
+    TORRENTS_API_PORT: String(config.localTorrentsApiPort),
+    TORRENTS_API_TOKEN: token,
+    TORRENTS_PEER_PORT: String(config.localTorrentsPort),
+    TORRENTS_INTERFACE: config.localTorrentsInterface,
+    TORRENTS_RATIO: String(config.localTorrentsRatio),
+    TORRENTS_SEED_MINUTES: String(config.localTorrentsSeedMinutes),
+    TORRENTS_PRIVATE_RATIO: String(config.localTorrentsPrivateRatio),
+    TORRENTS_PRIVATE_SEED_MINUTES: String(config.localTorrentsPrivateSeedMinutes),
+    TORRENTS_MIN_FREE_GB: String(config.localTorrentsMinFreeGb),
+    TORRENTS_DOWN_KBPS: String(config.localTorrentsDownKbps),
+    TORRENTS_UP_KBPS: String(config.localTorrentsUpKbps),
+    TORRENTS_DHT: String(config.localTorrentsDht),
+    TORRENTS_UPNP: String(config.localTorrentsUpnp),
+  };
+}
+
+/** Starts the engine and keeps it running. */
+export function startLocalTorrents(): void {
+  if (!localTorrentsOn() || child || restartTimer) return;
+  stopping = false;
+  token = randomBytes(24).toString('hex');
+  launch(RESTART_MIN_MS);
+}
+
+function launch(delay: number): void {
+  const started = Date.now();
+  const proc = spawn(config.localTorrentsBin, [], { env: engineEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+  child = proc;
+  let last = '';
+  const log = (data: Buffer) => {
+    for (const line of data.toString().split('\n')) {
+      if (!line.trim()) continue;
+      last = line.trim();
+      console.log(`${LOG} ${last}`);
+    }
+  };
+  proc.stdout?.on('data', log);
+  proc.stderr?.on('data', log);
+  let ended = false;
+  const again = (why: string) => {
+    if (ended) return;
+    ended = true;
+    if (child === proc) child = null;
+    lastExit = why;
+    if (stopping) return;
+    // Quick failures back off; a run that lasted starts from the short delay again
+    const next = Date.now() - started > RESTART_MAX_MS ? RESTART_MIN_MS : delay;
+    console.warn(`${LOG} Torrent engine stopped (${why}); starting it again in ${next / 1000}s`);
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      launch(Math.min(next * 2, RESTART_MAX_MS));
+    }, next);
+  };
+  proc.once('error', (err) => again(`can't run ${config.localTorrentsBin}: ${err.message}`));
+  proc.once('close', (code) => again(last || `exit code ${code}`));
+}
+
+/** Stops the engine, giving it time to save and to tell trackers it is leaving. */
+export async function stopLocalTorrents(waitMs = 6_000): Promise<void> {
+  stopping = true;
+  if (restartTimer) clearTimeout(restartTimer);
+  restartTimer = null;
+  const proc = child;
+  if (!proc) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => { proc.kill('SIGKILL'); resolve(); }, waitMs);
+    proc.once('close', () => { clearTimeout(timer); resolve(); });
+    proc.kill('SIGTERM');
+  });
+  child = null;
+}
+
+export class LocalTorrentsError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+async function call<T>(method: string, route: string, body?: unknown): Promise<T> {
+  if (!localTorrentsOn()) throw new LocalTorrentsError('Local torrents are off (LOCAL_TORRENTS_ENABLED)', 503);
+  let res: Response;
+  try {
+    res = await fetch(`http://127.0.0.1:${config.localTorrentsApiPort}${route}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new LocalTorrentsError(`The torrent engine isn't running${!child && lastExit ? `: ${lastExit}` : ''}`, 503);
+  }
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok) throw new LocalTorrentsError(data?.error || `The torrent engine answered ${res.status}`, res.status);
+  return data as T;
+}
+
+const hashPath = (hash: string): string => {
+  if (!/^[a-f0-9]{40}$/i.test(hash)) throw new LocalTorrentsError('Not a torrent hash', 400);
+  return `/torrents/${hash.toLowerCase()}`;
+};
+
+/** Adds a magnet or a .torrent file; one it already has is left as it is. Returns its hash. */
+export async function addLocal(source: string | Buffer, opts: { name?: string; category?: string; paused?: boolean } = {}): Promise<string> {
+  const from = Buffer.isBuffer(source) ? { torrent: source.toString('base64') } : { magnet: source };
+  return (await call<{ hash: string }>('POST', '/torrents', { ...from, ...opts })).hash;
+}
+
+export const listLocal = () => call<LocalTorrent[]>('GET', '/torrents');
+export const localStatus = () => call<Record<string, unknown>>('GET', '/status');
+export const pauseLocal = (hash: string) => call('POST', `${hashPath(hash)}/pause`);
+export const resumeLocal = (hash: string) => call('POST', `${hashPath(hash)}/resume`);
+export const removeLocal = (hash: string, files: boolean) => call('DELETE', `${hashPath(hash)}?files=${files}`);
+export const setLocalRule = (hash: string, rule: SeedRule | null) => call('PUT', `${hashPath(hash)}/rule`, rule);
+export const setLocalLimits = (limits: { down_kbps?: number; up_kbps?: number }) => call<Record<string, unknown>>('PUT', '/limits', limits);

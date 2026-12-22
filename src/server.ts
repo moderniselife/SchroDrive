@@ -25,6 +25,7 @@ import { recentRepairs } from "./services/plexRepair";
 import { runDoctor, formatDoctor } from "./services/doctor";
 import { checkUpdateSafety } from "./services/updateGuard";
 import express from "express";
+import { LocalTorrentsError, addLocal, listLocal, localStatus, localTorrentsOn, pauseLocal, removeLocal, resumeLocal, setLocalLimits, setLocalRule } from "./services/localTorrents";
 import cors from "cors";
 import fs from "fs";
 import path from "path";
@@ -58,7 +59,9 @@ import { extraViewsOn } from "./core/mediaClassifier";
  */
 export function startServer() {
   const app = express();
-  app.use(express.json({ limit: "1mb" }));
+  // .torrent files are bigger than this limit allows; that route reads its own body
+  const json = express.json({ limit: "1mb" });
+  app.use((req, res, next) => (req.method === "POST" && req.path === "/api/local-torrents" ? next() : json(req, res, next)));
   // The web GUI reaches the API through its own server, so browsers never
   // need cross-origin access. Allowing every origin let any web page read
   // this API (including /api/config) from a browser on the same network.
@@ -950,7 +953,10 @@ export function startServer() {
       }
 
       // If a specific provider is requested, use it; otherwise use the strategy
-      if (targetProvider) {
+      if (targetProvider === "local") {
+        const hash = await addLocal(magnet, { name });
+        res.json({ ok: true, provider: "local", result: { id: hash } });
+      } else if (targetProvider) {
         const provider = registry.get(targetProvider);
         if (!provider) {
           return res.status(400).json({ ok: false, error: `Unknown provider: ${targetProvider}` });
@@ -980,6 +986,52 @@ export function startServer() {
       res.status(500).json({ ok: false, error: err.message });
     }
   });
+
+  // ===========================================================================
+  // Local torrents (our own torrent client)
+  // ===========================================================================
+
+  const local = (work: (req: express.Request) => Promise<object>) => async (req: express.Request, res: express.Response) => {
+    try {
+      res.json({ ok: true, ...(await work(req)) });
+    } catch (err: any) {
+      res.status(err instanceof LocalTorrentsError ? err.status : 500).json({ ok: false, error: err.message });
+    }
+  };
+
+  /** GET /api/local-torrents — Every local torrent, and the client's status. `enabled: false` when it is off. */
+  app.get("/api/local-torrents", local(async () => {
+    if (!localTorrentsOn()) return { enabled: false, torrents: [] };
+    const [status, torrents] = await Promise.all([localStatus(), listLocal()]);
+    return { enabled: true, status, torrents };
+  }));
+
+  /** POST /api/local-torrents — Adds `{ magnet }` or `{ torrent }` (a base64 .torrent file) straight to it. */
+  app.post("/api/local-torrents", express.json({ limit: "16mb" }), local(async (req) => {
+    const { magnet, torrent, name } = req.body || {};
+    if (!magnet && !torrent) throw new LocalTorrentsError("Send a magnet link or a .torrent file", 400);
+    return { hash: await addLocal(torrent ? Buffer.from(String(torrent), "base64") : String(magnet), { name }) };
+  }));
+
+  /** PUT /api/local-torrents/limits — `{ down_kbps?, up_kbps? }`, 0 for unlimited. Lasts until a restart. */
+  app.put("/api/local-torrents/limits", local(async (req) => ({ status: await setLocalLimits(req.body || {}) })));
+
+  app.post("/api/local-torrents/:hash/pause", local(async (req) => { await pauseLocal(String(req.params.hash)); return {}; }));
+  app.post("/api/local-torrents/:hash/resume", local(async (req) => { await resumeLocal(String(req.params.hash)); return {}; }));
+
+  /** PUT /api/local-torrents/:hash/rule — `{ ratio, minutes }` (null: no such limit); an empty body goes back to the server's. */
+  app.put("/api/local-torrents/:hash/rule", local(async (req) => {
+    const b = req.body || {};
+    const own = "ratio" in b || "minutes" in b;
+    await setLocalRule(String(req.params.hash), own ? { ratio: b.ratio ?? null, minutes: b.minutes ?? null } : null);
+    return {};
+  }));
+
+  /** DELETE /api/local-torrents/:hash?files=true — Removes it; finished files stay unless `files=true`. */
+  app.delete("/api/local-torrents/:hash", local(async (req) => {
+    await removeLocal(String(req.params.hash), req.query.files === "true");
+    return {};
+  }));
 
   // ===========================================================================
   // Logs API

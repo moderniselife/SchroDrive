@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Unreleased
+*Status: SchroDrive can download and seed torrents itself, for what debrid can't get*
+
+### Added ✨
+- **Local torrents** (`engine/`, `src/services/localTorrents.ts`, `src/services/localFallback.ts`, off by default): SchroDrive's own torrent client, in Rust on rqbit's protocol library. With `LOCAL_TORRENTS_ENABLED=true`, a torrent every provider refuses, or that makes no progress on debrid for `LOCAL_FALLBACK_MINUTES`, is downloaded to disk. Private torrents are only ever downloaded locally. Has seeding limits (separate for private torrents), speed limits, a free-space guard and a VPN interface lock, a Local Torrents page in the web GUI and `/api/local-torrents`. See README → Local Torrents
+- **`.torrent` uploads on the *arr bridge** (`src/services/arrBridge.ts`): Radarr and Sonarr can now send a `.torrent` file; it was dropped and the add failed. It goes to the debrid providers that take files. A private one is refused (415) unless local torrents are on, so it can't end up on debrid
+- Pause, resume, delete, speeds and ratios on the *arr bridge are real for local torrents. For debrid nothing changes
+
 ### Version [0.15.2] - 2026-12-21
 *Status: malformed config values fall back to their defaults, and pre-emptive repair catches torrents stuck at 0%*
 

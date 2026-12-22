@@ -1,0 +1,592 @@
+//! Keeps the list of torrents, applies the rules every couple of seconds, and puts finished files
+//! in the library folder.
+//!
+//! On disk: `data/<hash>/` is what is downloaded and seeded. `library/<name>/` holds hard links to
+//! the finished files, so they can be renamed, moved or imported without breaking seeding and
+//! without taking space twice.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Component, Path, PathBuf},
+    str::FromStr,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, bail};
+use bytes::Bytes;
+use librqbit::{
+    AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerOptions, Magnet, ManagedTorrent, Session,
+    SessionOptions, SessionPersistenceConfig, TorrentStatsState, api::TorrentIdOrHash,
+    dht::{DhtPersistenceConfig, Id20}, limits::LimitsConfig, torrent_from_bytes,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+
+use crate::{Config, rules::{Counter, SeedRule, folder_name, ratio}};
+
+const TICK: Duration = Duration::from_secs(2);
+const SAVE_EVERY: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hold {
+    /// Paused by a person.
+    User,
+    /// Seeded as long as the rules ask.
+    Seeded,
+    /// Not enough free space.
+    Disk,
+}
+
+/// What we remember about a torrent, saved in `torrents.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Entry {
+    name: String,
+    /// Kept until the magnet's details arrive, to look for them again after a restart.
+    magnet: Option<String>,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    private: bool,
+    added_at: u64,
+    completed_at: Option<u64>,
+    #[serde(default)]
+    uploaded: u64,
+    #[serde(default)]
+    seeded_secs: u64,
+    /// This torrent's own rule, instead of the server's.
+    rule: Option<SeedRule>,
+    hold: Option<Hold>,
+    /// Folder in the library, once finished.
+    library: Option<PathBuf>,
+    #[serde(default)]
+    hard_linked: bool,
+    #[serde(skip)]
+    counter: Counter,
+    #[serde(skip)]
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    entries: HashMap<Id20, Entry>,
+    /// Magnets being looked up now.
+    resolving: HashMap<Id20, tokio::task::JoinHandle<()>>,
+    dirty: bool,
+}
+
+pub struct Manager {
+    cfg: Config,
+    session: Arc<Session>,
+    state: Mutex<State>,
+}
+
+#[derive(Serialize)]
+pub struct FileView {
+    pub path: String,
+    pub size: u64,
+    pub done: u64,
+}
+
+#[derive(Serialize)]
+pub struct View {
+    pub hash: String,
+    pub name: String,
+    /// finding, checking, downloading, seeding, paused, done, disk_full or error.
+    pub state: &'static str,
+    pub error: Option<String>,
+    pub category: String,
+    pub private: bool,
+    pub size: u64,
+    pub done: u64,
+    pub finished: bool,
+    pub uploaded: u64,
+    pub ratio: f64,
+    pub seeded_secs: u64,
+    pub rule: SeedRule,
+    pub down_bps: u64,
+    pub up_bps: u64,
+    pub peers: usize,
+    pub added_at: u64,
+    pub completed_at: Option<u64>,
+    /// Where the finished files are.
+    pub path: Option<PathBuf>,
+    pub files: Vec<FileView>,
+}
+
+#[derive(Default, Deserialize)]
+pub struct AddRequest {
+    pub magnet: Option<String>,
+    /// A .torrent file, base64.
+    pub torrent: Option<String>,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub paused: bool,
+    pub rule: Option<SeedRule>,
+}
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+pub fn parse_hash(s: &str) -> anyhow::Result<Id20> {
+    Id20::from_str(&s.to_lowercase()).ok().with_context(|| format!("not a torrent hash: {s:?}"))
+}
+
+fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `c` is a valid C string and `st` is only read when the call says it filled it in.
+    unsafe {
+        (libc::statvfs(c.as_ptr(), st.as_mut_ptr()) == 0).then(|| {
+            let st = st.assume_init();
+            st.f_bavail as u64 * st.f_frsize as u64
+        })
+    }
+}
+
+/// Links the finished files into the library. Hard links where the disk allows it, else symlinks.
+fn link_into_library(data: &Path, library: &Path, files: &[PathBuf]) -> anyhow::Result<bool> {
+    let mut hard = true;
+    for rel in files {
+        if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            bail!("unsafe file name in torrent: {}", rel.display());
+        }
+        let (from, to) = (data.join(rel), library.join(rel));
+        std::fs::create_dir_all(to.parent().context("no parent folder")?)?;
+        if to.symlink_metadata().is_ok() {
+            std::fs::remove_file(&to)?;
+        }
+        if std::fs::hard_link(&from, &to).is_err() {
+            hard = false;
+            std::os::unix::fs::symlink(&from, &to).with_context(|| format!("can't link {}", to.display()))?;
+        }
+    }
+    Ok(hard)
+}
+
+impl Manager {
+    pub async fn start(cfg: Config) -> anyhow::Result<Arc<Self>> {
+        for d in [cfg.dir.join("data"), cfg.dir.join("library"), cfg.state.clone()] {
+            std::fs::create_dir_all(&d).with_context(|| format!("can't create {}", d.display()))?;
+        }
+        let file = cfg.state.join("torrents.json");
+        let entries: HashMap<String, Entry> = match std::fs::read(&file) {
+            Ok(b) => serde_json::from_slice(&b).with_context(|| format!("{} is damaged", file.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Err(e) => return Err(e).with_context(|| format!("can't read {}", file.display())),
+        };
+        let entries = entries.into_iter().map(|(h, e)| Ok((parse_hash(&h)?, e))).collect::<anyhow::Result<_>>()?;
+
+        // Many containers have no IPv6 at all, and asking for it there is an error.
+        let ipv4_only = std::net::UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, 0)).is_err();
+        let session = Session::new_with_opts(cfg.dir.join("data"), SessionOptions {
+            dht: cfg.dht.then(|| DhtSessionConfig {
+                persistence: Some(DhtPersistenceConfig { config_filename: Some(cfg.state.join("dht.json")), ..Default::default() }),
+                ..Default::default()
+            }),
+            bind_device_name: cfg.interface.clone(),
+            fastresume: true,
+            persistence: Some(SessionPersistenceConfig::Json { folder: Some(cfg.state.join("session")) }),
+            // Our own name and peer id: pretending to be another client gets accounts banned.
+            peer_id: Some(librqbit::generate_azereus_style(*b"SD", (0, 1, 0, 0))),
+            client_name_and_version: Some(concat!("SchroDrive/", env!("CARGO_PKG_VERSION")).into()),
+            listen: Some(ListenerOptions {
+                listen_addr: (std::net::Ipv6Addr::UNSPECIFIED, cfg.peer_port).into(),
+                ipv4_only,
+                enable_upnp_port_forwarding: cfg.upnp && cfg.interface.is_none(),
+                ..Default::default()
+            }),
+            ratelimits: LimitsConfig { upload_bps: cfg.up, download_bps: cfg.down },
+            disable_local_service_discovery: true,
+            ipv4_only,
+            ..Default::default()
+        }).await.context("can't start the torrent session")?;
+
+        let m = Arc::new(Self { cfg, session, state: Mutex::new(State { entries, ..Default::default() }) });
+        let t = m.clone();
+        tokio::spawn(async move {
+            let (mut last, mut saved) = (Instant::now(), Instant::now());
+            loop {
+                tokio::time::sleep(TICK).await;
+                let elapsed = last.elapsed();
+                last = Instant::now();
+                t.tick(elapsed).await;
+                if saved.elapsed() >= SAVE_EVERY {
+                    saved = Instant::now();
+                    t.save().await;
+                }
+            }
+        });
+        Ok(m)
+    }
+
+    fn data_dir(&self, h: &Id20) -> PathBuf {
+        self.cfg.dir.join("data").join(h.as_string())
+    }
+
+    fn handle(&self, h: &Id20) -> Option<Arc<ManagedTorrent>> {
+        self.session.get(TorrentIdOrHash::Hash(*h))
+    }
+
+    fn rule(&self, e: &Entry) -> SeedRule {
+        e.rule.unwrap_or(if e.private { self.cfg.private_rule } else { self.cfg.public_rule })
+    }
+
+    fn options(&self, h: &Id20, paused: bool) -> AddTorrentOptions {
+        AddTorrentOptions {
+            paused,
+            overwrite: true,
+            output_folder: Some(self.data_dir(h).to_string_lossy().into_owned()),
+            ..Default::default()
+        }
+    }
+
+    async fn save(&self) {
+        let json = {
+            let mut st = self.state.lock().await;
+            if !std::mem::take(&mut st.dirty) {
+                return;
+            }
+            let all: HashMap<String, &Entry> = st.entries.iter().map(|(h, e)| (h.as_string(), e)).collect();
+            serde_json::to_vec_pretty(&all)
+        };
+        let file = self.cfg.state.join("torrents.json");
+        let tmp = file.with_extension("tmp");
+        let res = json.map_err(anyhow::Error::from).and_then(|j| {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&j)?;
+            f.sync_all()?;
+            Ok(std::fs::rename(&tmp, &file)?)
+        });
+        if let Err(e) = res {
+            tracing::error!("can't save the torrent list: {e:#}");
+            self.state.lock().await.dirty = true;
+        }
+    }
+
+    pub async fn add(self: &Arc<Self>, r: AddRequest) -> anyhow::Result<String> {
+        use base64::Engine;
+        let file = r.torrent.as_deref()
+            .map(|b| base64::engine::general_purpose::STANDARD.decode(b).context("the .torrent file isn't valid base64"))
+            .transpose()?;
+        let (hash, name, private) = match (&file, &r.magnet) {
+            (Some(b), _) => {
+                let t = torrent_from_bytes(b).ok().context("not a valid .torrent file")?;
+                let name = t.info.data.name.as_ref().map(|n| String::from_utf8_lossy(n.as_ref()).into_owned());
+                (t.info_hash, name, t.info.data.private)
+            }
+            (None, Some(m)) => {
+                let m = Magnet::parse(m).ok().context("not a valid magnet link")?;
+                (m.as_id20().context("only v1 torrents are supported")?, m.name, false)
+            }
+            (None, None) => bail!("send a magnet link or a .torrent file"),
+        };
+        let key = hash.as_string();
+        {
+            let mut st = self.state.lock().await;
+            if st.entries.contains_key(&hash) {
+                return Ok(key);
+            }
+            st.entries.insert(hash, Entry {
+                name: r.name.filter(|n| !n.trim().is_empty()).or(name).unwrap_or_else(|| key.clone()),
+                magnet: if file.is_none() { r.magnet.clone() } else { None },
+                category: r.category,
+                private,
+                added_at: now(),
+                completed_at: None,
+                uploaded: 0,
+                seeded_secs: 0,
+                rule: r.rule,
+                hold: r.paused.then_some(Hold::User),
+                library: None,
+                hard_linked: false,
+                counter: Counter::default(),
+                error: None,
+            });
+            st.dirty = true;
+        }
+        self.save().await;
+        if let Some(b) = file {
+            let add = self.session.add_torrent(AddTorrent::from_bytes(Bytes::from(b)), Some(self.options(&hash, r.paused))).await;
+            if let Err(e) = add {
+                let mut st = self.state.lock().await;
+                st.entries.remove(&hash);
+                st.dirty = true;
+                return Err(e.context("can't add the torrent"));
+            }
+        }
+        Ok(key)
+    }
+
+    /// Asks the network for a magnet's details, which can take a while or never finish.
+    fn resolve(self: &Arc<Self>, h: Id20, magnet: String) -> tokio::task::JoinHandle<()> {
+        let m = self.clone();
+        tokio::spawn(async move {
+            let res = m.session.add_torrent(AddTorrent::from_url(magnet), Some(m.options(&h, false))).await;
+            let mut st = m.state.lock().await;
+            st.resolving.remove(&h);
+            let Some(e) = st.entries.get_mut(&h) else { return };
+            match res {
+                Ok(_) => {
+                    e.magnet = None;
+                    e.error = None;
+                    if let Some(t) = m.handle(&h) {
+                        e.private = t.with_metadata(|md| md.info.info().private).unwrap_or(false);
+                    }
+                }
+                Err(err) => e.error = Some(format!("{err:#}")),
+            }
+            st.dirty = true;
+        })
+    }
+
+    async fn tick(self: &Arc<Self>, elapsed: Duration) {
+        let free = free_space(&self.cfg.dir).unwrap_or(u64::MAX);
+        let mut st = self.state.lock().await;
+        let hashes: Vec<Id20> = st.entries.keys().copied().collect();
+        for h in hashes {
+            let Some(t) = self.handle(&h) else {
+                let e = &st.entries[&h];
+                if e.hold.is_none() && let Some(m) = e.magnet.clone() && !st.resolving.contains_key(&h) {
+                    let task = self.resolve(h, m);
+                    st.resolving.insert(h, task);
+                }
+                continue;
+            };
+            let e = st.entries.get_mut(&h).expect("listed above");
+            let s = t.stats();
+            let live = matches!(s.state, TorrentStatsState::Live);
+            let mut dirty = false;
+            if live {
+                let up = e.counter.advance(s.uploaded_bytes);
+                e.uploaded += up;
+                dirty |= up > 0;
+                if s.finished {
+                    e.seeded_secs += elapsed.as_secs_f64().round() as u64;
+                    dirty = true;
+                }
+            } else {
+                e.counter = Counter::default();
+            }
+            if s.finished && s.total_bytes > 0 && e.library.is_none() {
+                match self.finish(&h, e, &t).await {
+                    Ok(()) => tracing::info!("finished {}", e.name),
+                    Err(err) => {
+                        tracing::error!("can't put {} in the library: {err:#}", e.name);
+                        e.error = Some(format!("{err:#}"));
+                    }
+                }
+                dirty = true;
+            }
+            // Rules
+            if e.hold.is_none() && e.library.is_some() && self.rule(e).reached(ratio(e.uploaded, s.total_bytes), e.seeded_secs) {
+                tracing::info!("seeded enough: {} (ratio {:.2})", e.name, ratio(e.uploaded, s.total_bytes));
+                e.hold = Some(Hold::Seeded);
+                dirty = true;
+            } else if e.hold.is_none() && !s.finished && free < self.cfg.min_free {
+                tracing::warn!("low on disk space, holding {}", e.name);
+                e.hold = Some(Hold::Disk);
+                dirty = true;
+            } else if e.hold == Some(Hold::Disk) && free > self.cfg.min_free.saturating_add(self.cfg.min_free / 10) {
+                e.hold = None;
+                dirty = true;
+            }
+            // Bring the torrent in line. A torrent still being checked refuses; the next tick retries.
+            let paused = t.is_paused();
+            if e.hold.is_some() && !paused {
+                // Whatever was uploaded since the reading above still counts.
+                if let Some(l) = t.live() {
+                    e.uploaded += e.counter.advance(l.get_uploaded_bytes());
+                }
+                let _ = self.session.pause(&t).await;
+            } else if e.hold.is_none() && paused && !matches!(s.state, TorrentStatsState::Error) {
+                let _ = self.session.unpause(&t).await;
+            }
+            st.dirty |= dirty;
+        }
+    }
+
+    async fn finish(&self, h: &Id20, e: &mut Entry, t: &ManagedTorrent) -> anyhow::Result<()> {
+        let files: Vec<PathBuf> = t.with_metadata(|m| {
+            m.file_infos.iter().filter(|f| !f.attrs.padding).map(|f| f.relative_filename.clone()).collect()
+        })?;
+        let root = self.cfg.dir.join("library");
+        let mut dir = root.join(folder_name(&e.name));
+        if dir.exists() {
+            dir = root.join(format!("{} [{}]", folder_name(&e.name), &h.as_string()[..8]));
+        }
+        let (data, to) = (self.data_dir(h), dir.clone());
+        e.hard_linked = tokio::task::spawn_blocking(move || link_into_library(&data, &to, &files)).await??;
+        e.library = Some(dir);
+        e.completed_at = Some(now());
+        e.error = None;
+        Ok(())
+    }
+
+    pub async fn set_paused(&self, h: &Id20, paused: bool) -> anyhow::Result<()> {
+        let mut st = self.state.lock().await;
+        let e = st.entries.get_mut(h).context("no such torrent")?;
+        if paused {
+            e.hold = Some(Hold::User);
+        } else {
+            // Resuming one that has seeded enough means "keep going", so its limits come off.
+            if e.hold == Some(Hold::Seeded) {
+                e.rule = Some(SeedRule::default());
+            }
+            e.hold = None;
+            e.error = None;
+        }
+        st.dirty = true;
+        if paused && let Some(task) = st.resolving.remove(h) {
+            task.abort();
+        }
+        drop(st);
+        if paused && let Some(t) = self.handle(h) && !t.is_paused() {
+            let _ = self.session.pause(&t).await;
+        }
+        self.save().await;
+        Ok(())
+    }
+
+    pub async fn set_rule(&self, h: &Id20, rule: Option<SeedRule>) -> anyhow::Result<()> {
+        let mut st = self.state.lock().await;
+        let e = st.entries.get_mut(h).context("no such torrent")?;
+        e.rule = rule;
+        if e.hold == Some(Hold::Seeded) {
+            e.hold = None; // the next tick decides again with the new rule
+        }
+        st.dirty = true;
+        Ok(())
+    }
+
+    /// Removes a torrent. Without `files`, a finished torrent's files stay in the library.
+    pub async fn remove(&self, h: &Id20, files: bool) -> anyhow::Result<()> {
+        let mut st = self.state.lock().await;
+        let e = st.entries.remove(h).context("no such torrent")?;
+        if let Some(task) = st.resolving.remove(h) {
+            task.abort();
+        }
+        st.dirty = true;
+        if self.handle(h).is_some() {
+            self.session.delete(TorrentIdOrHash::Hash(*h), files).await?;
+        }
+        drop(st);
+        self.save().await;
+        let data = self.data_dir(h);
+        // A hard-linked library keeps its files when the seeding copy goes.
+        if files || (e.library.is_some() && e.hard_linked) {
+            let _ = tokio::fs::remove_dir_all(&data).await;
+        }
+        if files && let Some(lib) = &e.library {
+            let _ = tokio::fs::remove_dir_all(lib).await;
+        }
+        Ok(())
+    }
+
+    pub fn limits(&self) -> LimitsConfig {
+        self.session.ratelimits.get_config()
+    }
+
+    pub fn set_limits(&self, down_kbps: Option<f64>, up_kbps: Option<f64>) {
+        if let Some(d) = down_kbps {
+            self.session.ratelimits.set_download_bps(crate::rate(Some(d)));
+        }
+        if let Some(u) = up_kbps {
+            self.session.ratelimits.set_upload_bps(crate::rate(Some(u)));
+        }
+    }
+
+    pub fn status(&self) -> serde_json::Value {
+        let l = self.limits();
+        serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "interface": self.cfg.interface,
+            "peer_port": self.session.announce_port(),
+            "free_bytes": free_space(&self.cfg.dir),
+            "min_free_bytes": self.cfg.min_free,
+            "down_limit_kbps": l.download_bps.map_or(0, |n| n.get() / 1024),
+            "up_limit_kbps": l.upload_bps.map_or(0, |n| n.get() / 1024),
+            "public_rule": self.cfg.public_rule,
+            "private_rule": self.cfg.private_rule,
+        })
+    }
+
+    pub async fn list(&self) -> Vec<View> {
+        let st = self.state.lock().await;
+        let mut out: Vec<View> = st.entries.iter().map(|(h, e)| self.view(h, e)).collect();
+        out.sort_by(|a, b| b.added_at.cmp(&a.added_at).then_with(|| a.hash.cmp(&b.hash)));
+        out
+    }
+
+    fn view(&self, h: &Id20, e: &Entry) -> View {
+        let t = self.handle(h);
+        let s = t.as_ref().map(|t| t.stats());
+        let size = s.as_ref().map_or(0, |s| s.total_bytes);
+        let finished = s.as_ref().is_some_and(|s| s.finished && s.total_bytes > 0);
+        let live = s.as_ref().and_then(|s| s.live.as_ref());
+        let checking = matches!(s.as_ref().map(|s| s.state), Some(TorrentStatsState::Initializing { .. }));
+        let error = e.error.clone().or_else(|| s.as_ref().and_then(|s| s.error.clone()));
+        let state = match (e.hold, &s) {
+            _ if error.is_some() => "error",
+            (Some(Hold::User), _) => "paused",
+            (Some(Hold::Seeded), _) => "done",
+            (Some(Hold::Disk), _) => "disk_full",
+            (None, None) => "finding",
+            _ if checking => "checking",
+            _ if finished => "seeding",
+            _ => "downloading",
+        };
+        let files = t.as_ref().and_then(|t| t.with_metadata(|m| {
+            m.file_infos.iter().enumerate().filter(|(_, f)| !f.attrs.padding).map(|(i, f)| FileView {
+                path: f.relative_filename.to_string_lossy().into_owned(),
+                size: f.len,
+                done: s.as_ref().and_then(|s| s.file_progress.get(i).copied()).unwrap_or(0),
+            }).collect()
+        }).ok()).unwrap_or_default();
+        View {
+            hash: h.as_string(),
+            name: e.name.clone(),
+            state,
+            error,
+            category: e.category.clone(),
+            private: e.private,
+            size,
+            done: s.as_ref().map_or(0, |s| s.progress_bytes),
+            finished,
+            uploaded: e.uploaded,
+            ratio: ratio(e.uploaded, size),
+            seeded_secs: e.seeded_secs,
+            rule: self.rule(e),
+            down_bps: live.map_or(0, |l| l.download_speed.as_bytes()),
+            up_bps: live.map_or(0, |l| l.upload_speed.as_bytes()),
+            peers: live.map_or(0, |l| l.snapshot.peer_stats.live as usize),
+            added_at: e.added_at,
+            completed_at: e.completed_at,
+            path: e.library.clone(),
+            files,
+        }
+    }
+
+    /// Records the last uploads, tells the trackers we're leaving, and saves.
+    pub async fn shutdown(&self) {
+        {
+            let mut st = self.state.lock().await;
+            let hashes: HashSet<Id20> = st.entries.keys().copied().collect();
+            for h in hashes {
+                if let (Some(t), Some(e)) = (self.handle(&h), st.entries.get_mut(&h)) && let Some(l) = t.live() {
+                    e.uploaded += e.counter.advance(l.get_uploaded_bytes());
+                }
+            }
+            st.dirty = true;
+        }
+        self.save().await;
+        self.session.stop().await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}

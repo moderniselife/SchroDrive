@@ -24,6 +24,21 @@ jobs:
       - name: Install dependencies
         run: bun install
 
+      - name: Cache the torrent engine build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            engine/target
+          key: engine-${{ runner.os }}-${{ hashFiles('engine/**/*.rs', 'engine/**/Cargo.*') }}
+          restore-keys: engine-${{ runner.os }}-
+
+      - name: Build and test the torrent engine
+        working-directory: engine
+        run: |
+          cargo build --release --locked
+          cargo test --release --locked -p schrodrive-torrents -p librqbit-tracker-comms
+
       - name: Typecheck
         run: bun run typecheck
 
