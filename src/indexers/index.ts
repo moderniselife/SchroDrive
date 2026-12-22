@@ -2,7 +2,7 @@
  * SchröDrive — Unified Indexer + Scraper Layer
  *
  * Provides a single entry point for torrent searching across two systems:
- * 1. **Indexers** (Prowlarr, Jackett) — text-based torrent search
+ * 1. **Indexers** (Prowlarr, Jackett, and our own in `builtin/`) — text-based torrent search
  * 2. **Scrapers** (Torrentio, Comet, Zilean, Mediafusion) — Stremio addon searches
  *
  * The `SCRAPER_MODE` config controls how scrapers integrate:
@@ -34,6 +34,8 @@ import { searchComet, isCometConfigured } from "./comet";
 import { searchZilean, isZileanConfigured } from "./zilean";
 import { searchMediafusion, isMediafusionConfigured } from "./mediafusion";
 import type { ScraperResult } from "./stremioScraper";
+import { builtinProblems, hasBuiltinIndexers, searchBuiltin } from "./builtin";
+import { prowlarrProblems } from "./prowlarrHealth";
 
 export type IndexerResult = ProwlarrResult | JackettResult;
 
@@ -161,7 +163,8 @@ export async function testIndexerConnection(): Promise<boolean> {
 // Indexer Search (Prowlarr / Jackett)
 // =============================================================================
 
-export async function searchIndexer(query: string, opts?: SearchOptions): Promise<IndexerResult[]> {
+/** Searches Prowlarr or Jackett, whichever is set up. */
+async function searchProvider(query: string, opts?: SearchOptions): Promise<IndexerResult[]> {
   const provider = getActiveProvider();
 
   if (provider === "jackett") {
@@ -172,7 +175,36 @@ export async function searchIndexer(query: string, opts?: SearchOptions): Promis
     return searchProwlarr(query, opts);
   }
 
-  throw new Error("No indexer provider configured. Set JACKETT_URL/JACKETT_API_KEY or PROWLARR_URL/PROWLARR_API_KEY.");
+  throw new Error("No indexer provider configured. Add indexers on the Indexers page, or set JACKETT_URL/JACKETT_API_KEY or PROWLARR_URL/PROWLARR_API_KEY.");
+}
+
+const hashOf = (r: any): string => String(r.infoHash || r.infohash || r.hash || "").toLowerCase();
+
+/** Searches our own indexers and Prowlarr or Jackett, and says which parts failed. Only throws when nothing could be searched. */
+export async function searchIndexers(query: string, opts?: SearchOptions): Promise<{ results: IndexerResult[]; problems: string[] }> {
+  if (!hasBuiltinIndexers()) return { results: await searchProvider(query, opts), problems: [] };
+  const problems: string[] = [];
+  const [own, other] = await Promise.all([
+    searchBuiltin({
+      text: query, categories: opts?.categories?.map(Number).filter(Number.isFinite), imdbId: opts?.imdbId, season: opts?.season, episode: opts?.episode,
+    }),
+    getActiveProvider()
+      ? searchProvider(query, opts).catch((err) => { problems.push(`${getActiveProvider()} failed: ${err?.message}`); return null; })
+      : Promise.resolve(null),
+  ]);
+  problems.unshift(...own.problems);
+  if (!own.asked && other === null && problems.length) throw new Error(problems.join(". "));
+  const have = new Set(own.results.map(hashOf).filter(Boolean));
+  return { results: [...own.results, ...(other ?? []).filter((r) => !have.has(hashOf(r)))], problems };
+}
+
+export async function searchIndexer(query: string, opts?: SearchOptions): Promise<IndexerResult[]> {
+  return (await searchIndexers(query, opts)).results;
+}
+
+/** What is wrong with searching right now, in words. Empty when all is well. */
+export async function searchProblems(): Promise<string[]> {
+  return [...builtinProblems(), ...(getActiveProvider() === "prowlarr" ? await prowlarrProblems() : [])];
 }
 
 // =============================================================================
@@ -393,6 +425,10 @@ export async function getMagnetOrResolve(r: IndexerResult | ScraperResult | unde
     return (r as ScraperResult).magnetUrl;
   }
 
+  // From one of our own: whoever adds it gets the torrent from the tracker then
+  const link = (r as { downloadUrl?: string }).downloadUrl;
+  if (link?.startsWith("indexer:")) return getMagnetProwlarr(r as ProwlarrResult) ?? link;
+
   const provider = getActiveProvider();
 
   let result: string | undefined;
@@ -432,13 +468,13 @@ export function getProviderName(): string {
   if (isZileanConfigured()) scrapers.push("zilean");
   if (isMediafusionConfigured()) scrapers.push("mediafusion");
 
-  const parts = [provider || "none"];
+  const parts = [[hasBuiltinIndexers() && "built-in", provider].filter(Boolean).join("+") || "none"];
   if (scrapers.length > 0) parts.push(`+${scrapers.join(",")}`);
   return parts.join("");
 }
 
 export function isIndexerConfigured(): boolean {
-  return isJackettConfigured() || isProwlarrConfigured();
+  return isJackettConfigured() || isProwlarrConfigured() || hasBuiltinIndexers();
 }
 
 /**

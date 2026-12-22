@@ -42,6 +42,12 @@ export const config = {
   jackettRedirectMaxHops: asNumber(process.env.JACKETT_REDIRECT_MAX_HOPS, 5),
   // Indexer selection: "prowlarr" | "jackett" | "auto" (auto tries jackett first if configured, then prowlarr)
   indexerProvider: (process.env.INDEXER_PROVIDER || "auto") as "prowlarr" | "jackett" | "auto",
+  // Built-in indexers: how long to wait for one, where their definitions come from, and the key that
+  // other apps use to search them (/torznab; off without one)
+  indexerApiKey: process.env.INDEXER_API_KEY || "",
+  indexerDelayMs: asNumber(process.env.INDEXER_DELAY_MS, 1000),
+  indexerTimeoutMs: asNumber(process.env.INDEXER_TIMEOUT_MS, 25_000),
+  indexerDefinitionsUrl: process.env.INDEXER_DEFINITIONS_URL || "https://codeload.github.com/Prowlarr/Indexers/tar.gz/refs/heads/master",
   torboxApiKey: process.env.TORBOX_API_KEY || "",
   torboxBaseUrl: process.env.TORBOX_BASE_URL || "https://api.torbox.app",
   overseerrAuth: process.env.SEERR_AUTH || process.env.OVERSEERR_AUTH || process.env.JELLYSEERR_AUTH || "",

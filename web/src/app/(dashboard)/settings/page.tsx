@@ -364,7 +364,7 @@ export default function SettingsPage() {
           <Card>
             <CardHeader>
               <CardTitle>Indexer Provider Selection</CardTitle>
-              <CardDescription>Choose which indexer to use for torrent searches</CardDescription>
+              <CardDescription>Which of these to search. SchroDrive&apos;s own indexers need neither, and are on the Indexers page</CardDescription>
             </CardHeader>
             <CardContent>
               <ConfigField label="Indexer Provider" envVar="INDEXER_PROVIDER" description="auto = Jackett if configured, else Prowlarr" value={getValue("INDEXER_PROVIDER")} source={getSource("INDEXER_PROVIDER")} onChange={(v) => updateValue("INDEXER_PROVIDER", v)} type="select" options={["auto", "jackett", "prowlarr"]} />

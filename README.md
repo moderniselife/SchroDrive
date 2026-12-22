@@ -774,6 +774,15 @@ All configuration is done via environment variables. Below is the complete refer
 
 ### 🔍 Indexers
 
+SchroDrive can search tracker sites itself, without Prowlarr or Jackett: open **Indexers** in the web GUI and add some. See [Built-in Indexers](#-built-in-indexers-replaces-prowlarr-and-jackett). Prowlarr and Jackett still work, alone or beside them.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `INDEXER_API_KEY` | — | Turns on `/torznab`, one feed of the built-in indexers for Radarr, Sonarr and other apps, with this key |
+| `INDEXER_TIMEOUT_MS` | `25000` | How long to wait for one site |
+| `INDEXER_DELAY_MS` | `1000` | At least this long between requests to the same site |
+| `INDEXER_DEFINITIONS_URL` | Prowlarr's definitions on GitHub | A `.tar.gz` to get tracker definitions from |
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `INDEXER_PROVIDER` | `auto` | `auto`, `prowlarr`, or `jackett` |
@@ -1068,6 +1077,21 @@ deletion transition.
 | `STREMIO_ADDON_PORT` | `7000` | Stremio addon server port |
 
 ---
+
+## 📡 Built-in Indexers (replaces Prowlarr and Jackett)
+
+Off until you add one, on the **Indexers** page:
+
+1. **Bring over from Prowlarr** adds what your Prowlarr has. Prowlarr never gives passwords out, so private trackers come over switched off until you type those in.
+2. **Add indexer** lists nearly 600 trackers. Each is tried as soon as you add it, and the page says plainly what is wrong with one that fails.
+
+The definitions are the community's, the same ones Prowlarr uses, downloaded once a day. Your own go in `DATA_DIR/indexers/custom/*.yml`.
+
+- A site that fails is left alone for a while (up to an hour) and tried again. The others carry on. A refused sign-in rests for an hour straight away, so the account doesn't get locked.
+- Results from a private tracker are only ever downloaded by [Local Torrents](#-local-torrents-replaces-deluge-qbittorrent-transmission), never sent to debrid, and seed for as long as the definition says the tracker asks.
+- **Radarr, Sonarr and others**: set `INDEXER_API_KEY`, then add a Torznab indexer with URL `http://schrodrive:8978/torznab` and that key.
+
+What it can't do: sites behind a browser check (Cloudflare), sites that show a captcha when signing in, Usenet, and the few trackers that Prowlarr handles in its own code instead of a definition. It uses your ordinary DNS, so a site your internet provider blocks stays blocked.
 
 ## 🧲 Local Torrents (replaces Deluge, qBittorrent, Transmission)
 

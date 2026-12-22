@@ -8,15 +8,16 @@ import { base32ToHex } from '../core/utils';
 import type { DebridProvider, AddStrategy, AddMagnetResult } from './index';
 import { isKnownMagnet, addKnownMagnet } from '../core/db';
 import { readTorrentFile, magnetFor, type TorrentFileInfo } from '../core/torrentFile';
-import { addLocal, localTorrentsOn } from '../services/localTorrents';
+import { addLocal, localTorrentsOn, type Need } from '../services/localTorrents';
+import { isIndexerLink, resolveIndexerLink, type Resolved } from '../indexers/download';
 import { watchDebrid } from '../services/localFallback';
 
 type AddResults = Array<{ provider: string; success: boolean; result?: AddMagnetResult; error?: string }>;
 
 /** Adds to our own torrent client, recording the outcome beside the providers'. */
-async function addToLocal(source: string | Buffer, name: string | undefined, results: AddResults): Promise<void> {
+async function addToLocal(source: string | Buffer, name: string | undefined, results: AddResults, need?: Need): Promise<void> {
   try {
-    const hash = await addLocal(source, { name });
+    const hash = await addLocal(source, { name, ...(need ? { need } : {}) });
     addKnownMagnet(hash, name, 'local');
     results.push({ provider: 'local', success: true, result: { id: hash } });
     console.log(`[${new Date().toISOString()}][registry] ✅ downloading locally`, { name });
@@ -356,13 +357,42 @@ class ProviderRegistry {
    * @param magnet - The magnet URI to add.
    * @param name - Optional human-readable name for the torrent.
    * @param strategy - The distribution strategy. Defaults to `'all'`.
+   * @param again - Send it even if it was added before: someone asked for it by hand, and it may
+   *   have been removed since. Providers keep the one they have.
    * @returns An object containing per-provider results.
    */
   async addMagnetWithStrategy(
     magnet: string,
     name?: string,
     strategy: AddStrategy = 'all',
+    again = false,
   ): Promise<{ results: Array<{ provider: string; success: boolean; result?: AddMagnetResult; error?: string }> }> {
+    // From an indexer, with only a link: get the torrent from there first
+    if (isIndexerLink(magnet)) {
+      let got: Resolved;
+      try {
+        got = await resolveIndexerLink(magnet);
+      } catch (err: any) {
+        const error = err?.message || String(err);
+        console.warn(`[${new Date().toISOString()}][registry] Could not get the torrent of "${name}": ${error}`);
+        return { results: [{ provider: 'indexer', success: false, error }] };
+      }
+      let isPrivate = got.private;
+      try { isPrivate ||= 'torrent' in got && readTorrentFile(got.torrent).private; } catch { /* let the providers judge it */ }
+      if (isPrivate && !localTorrentsOn()) {
+        return { results: [{ provider: 'indexer', success: false, error: 'This is from a private tracker, so it can only be downloaded by SchroDrive itself: set LOCAL_TORRENTS_ENABLED=true' }] };
+      }
+      if (isPrivate) {
+        const results: AddResults = [];
+        await addToLocal('torrent' in got ? got.torrent : got.magnet, name, results, got.need);
+        return { results };
+      }
+      return 'torrent' in got ? this.addTorrentFileWithStrategy(got.torrent, name || 'unknown', strategy) : this.addMagnetWithStrategy(got.magnet, name, strategy, again);
+    }
+
+    // A plain web address can only be a .torrent file
+    if (/^https?:\/\//i.test(magnet)) return this.addTorrentFileFromUrl(magnet, name || 'unknown', strategy);
+
     // Auto-detect .torrent file URLs (returned by getMagnetOrResolve with torrent: prefix)
     // and transparently delegate to addTorrentFileFromUrl instead
     if (magnet.startsWith('torrent:')) {
@@ -377,7 +407,7 @@ class ProviderRegistry {
 
     // Infohash-level deduplication — skip if we've already added this exact torrent
     const infoHash = extractInfoHash(magnet);
-    if (infoHash && isKnownMagnet(infoHash)) {
+    if (infoHash && !again && isKnownMagnet(infoHash)) {
       console.log(`[${new Date().toISOString()}][registry] Skipping known magnet ${infoHash.slice(0, 8)}... — already added previously`);
       return { results };
     }

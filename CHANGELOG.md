@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.17.0] - 2026-12-23
+*Status: SchroDrive searches trackers itself, so Prowlarr and Jackett are optional*
+
+### Added ✨
+- **Built-in indexers** (`src/indexers/builtin/`, Indexers page, `/api/indexers`): nearly 600 public and private trackers, using the community's definitions. Nothing changes until one is added. Has an import from Prowlarr, says why a site fails, and never sends a private tracker's torrent to debrid. See README → Built-in Indexers
+- **Torznab feed** (`/torznab/api`, off without `INDEXER_API_KEY`): the built-in indexers for Radarr, Sonarr and other apps
+- `GET /api/search` takes `imdbId`, `season` and `episode`; with `imdbId` it searches Torrentio, Comet, Zilean and Mediafusion too, when they are on. Its answer has `problems`, saying which indexers are failing, and `downloadUrl` for results without a magnet
+- `POST /api/add` takes that `downloadUrl` and gets the torrent from the indexer
+- The doctor and Health page report failing indexers, including what Prowlarr says is wrong with its own
+
+### Fixed 🐛
+- **Adding a torrent again by hand failed** with "Failed to add to any provider" when it had been added in the last 90 days, even if it had been removed since. `POST /api/add` now sends it to the providers again
+- `POST /api/add` says why each provider refused
+- Seeders and size of Torrentio results were missing: they are in the title, not the name
+
 ### Version [0.16.0] - 2026-12-23
 *Status: SchroDrive can download and seed torrents itself, for what debrid can't get*
 

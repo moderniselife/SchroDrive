@@ -14,7 +14,8 @@ interface SearchResult {
   size: number
   seeders: number
   leechers: number
-  magnetUrl: string
+  magnetUrl?: string
+  downloadUrl?: string
   infoHash: string
   indexer: string
   publishDate: string
@@ -56,7 +57,7 @@ export default function SearchPage() {
         setResults(data.results || [])
         setProvider(data.provider || null)
         if (data.results?.length === 0) {
-          toast.info("No results found")
+          toast.info(data.problems?.length ? `Nothing found. ${data.problems[0]}` : "No results found")
         }
       }
     } catch (err: any) {
@@ -68,8 +69,8 @@ export default function SearchPage() {
   }
 
   const handleAdd = async (result: SearchResult) => {
-    if (!result.magnetUrl) {
-      toast.error("No magnet URL available for this result")
+    if (!result.magnetUrl && !result.downloadUrl) {
+      toast.error("This result has no download")
       return
     }
 
@@ -80,7 +81,8 @@ export default function SearchPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          magnet: result.magnetUrl,
+          // An indexer's own link first when the magnet is really a web address
+          magnet: result.magnetUrl?.startsWith("magnet:") ? result.magnetUrl : result.downloadUrl || result.magnetUrl,
           name: result.title,
         }),
       })
@@ -88,7 +90,7 @@ export default function SearchPage() {
       const data = await res.json()
       
       if (data.ok) {
-        toast.success(`Added to ${data.provider}`)
+        toast.success(`Added to ${data.provider || data.results?.filter((r: { success: boolean }) => r.success).map((r: { provider: string }) => r.provider).join(", ") || "your providers"}`)
       } else {
         toast.error(data.error || "Failed to add")
       }
@@ -185,7 +187,7 @@ export default function SearchPage() {
                         <Button 
                           size="sm" 
                           onClick={() => handleAdd(result)}
-                          disabled={isAdding || !result.magnetUrl}
+                          disabled={isAdding || (!result.magnetUrl && !result.downloadUrl)}
                           className="shrink-0"
                         >
                           {isAdding ? (
