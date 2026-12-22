@@ -1076,6 +1076,7 @@ SchröDrive has its own torrent client, for what debrid can't do. Off by default
 - **Debrid first.** A torrent every provider refuses, or that sits on debrid without progress for `LOCAL_FALLBACK_MINUTES`, is downloaded to your disk instead. Torrents that are legally blocked (451) are not.
 - **Private torrents stay private.** A `.torrent` file marked private is only ever downloaded locally, never sent to a debrid service, and finds peers only through its own tracker.
 - **Seeding rules.** Stop at a ratio or a time, whichever comes first, with separate rules for private torrents. Totals survive restarts.
+- **Private tracker requirements, kept for you.** Say what each tracker asks for and every torrent is seeded until it is met, even when Radarr or Sonarr removes it earlier. See below.
 - **VPN lock.** With `LOCAL_TORRENTS_INTERFACE` set, all peer and tracker traffic uses that interface, and nothing runs while it is down.
 - **Works with everything already set up.** Radarr, Sonarr and Tachyon keep talking to SchröDrive as before. Finished files are in `MOUNT_BASE/local/library`, which the organizer also reads.
 
@@ -1089,10 +1090,12 @@ Manage them under **Local Torrents** in the web GUI, or through the API:
 
 | Method | Path | What it does |
 |--------|------|--------------|
+| `POST` | `/api/local-torrents/import` | Import from Deluge: `{ "config", "from", "to", "dry_run" }`. `GET` says how far it is |
 | `GET` | `/api/local-torrents` | Every local torrent, free space and limits |
 | `POST` | `/api/local-torrents` | Add `{ "magnet" }` or `{ "torrent" }` (a base64 `.torrent` file) |
 | `POST` | `/api/local-torrents/:hash/pause`, `/resume` | Pause or resume |
 | `PUT` | `/api/local-torrents/:hash/rule` | Its own seeding rule: `{ "ratio": 2, "minutes": null }`; `{}` goes back to the server's |
+| `PUT` | `/api/local-torrents/trackers/:host` | What a private tracker asks for: `{ "name", "ratio", "minutes", "both", "keep_ratio", "site_up", "site_down" }` |
 | `PUT` | `/api/local-torrents/limits` | Speed limits until the next restart: `{ "down_kbps", "up_kbps" }` |
 | `DELETE` | `/api/local-torrents/:hash?files=true` | Remove it; finished files stay without `files=true` |
 
@@ -1113,6 +1116,29 @@ Manage them under **Local Torrents** in the web GUI, or through the API:
 | `LOCAL_TORRENTS_MIN_FREE_GB` | `20` | Hold downloads when less than this is free |
 | `LOCAL_TORRENTS_STATE_DIR` | `torrents/` beside the database | The client's own records |
 | `LOCAL_TORRENTS_API_PORT` | `8283` | Port SchröDrive talks to it on, on this machine only |
+
+### Private tracker requirements
+
+Trackers appear under **Local Torrents → Private trackers** once you have a torrent from them. For each, set what its rules say:
+
+- **Ratio and seeding time for every torrent**, and whether either is enough or both are needed. A torrent seeds until it is there (and 5% past it, as trackers count a little behind), then stops.
+- **Overall ratio to stay above.** While your ratio on that tracker is below it, finished torrents from there start seeding again and none stop.
+- **Your totals on the site**, so the overall ratio is right from the start. SchröDrive counts on from there.
+
+A torrent Radarr or Sonarr removes before its requirement is met disappears for them, keeps seeding, and is removed when it is done. Removing one yourself on the Local Torrents page warns you first. Without a requirement, private torrents follow `LOCAL_TORRENTS_PRIVATE_RATIO` and `LOCAL_TORRENTS_PRIVATE_SEED_MINUTES`, which by default is forever.
+
+Seeding time only counts while SchröDrive runs, and a ratio also needs people who want the file, so a time requirement is the one that is sure to be met.
+
+### Moving over from Deluge
+
+Everything Deluge has finished can be seeded by SchröDrive from the files where they are now: nothing is downloaded again, and upload totals, seeding time, labels, renames, trackers and paused torrents come along.
+
+1. Give SchröDrive's container Deluge's config folder and its downloads, for example `-v /path/to/deluge/config:/deluge:ro -v /path/to/downloads:/downloads`. If both containers see the downloads at the same path, nothing else is needed.
+2. Set `LOCAL_TORRENTS_RATIO` and `LOCAL_TORRENTS_SEED_MINUTES` to what you want first: a public torrent that is already past them stops seeding as soon as it is imported.
+3. Stop Deluge, so its totals are saved and nothing is seeded twice.
+4. Open **Local Torrents → Import from Deluge**, press **Check** to see what would happen, then **Import**.
+
+SchröDrive checks every file before seeding it, so a big collection takes a while. Torrents still downloading in Deluge are skipped, and nothing in Deluge's config folder is changed. With downloads on the same disk as `LOCAL_TORRENTS_DIR` the files are hard-linked; on another disk they are symlinked, so keep them where they are.
 
 **Good to know**
 

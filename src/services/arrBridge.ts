@@ -1038,7 +1038,8 @@ async function handleDeleteTorrent(req: Request, res: Response): Promise<void> {
 
       forgetDebrid(hash);
       if (torrent.local) {
-        try { await removeLocal(hash, deleteFiles); } catch (err: any) {
+        // *arr doesn't know what a private tracker asks for, so that is seen through first
+        try { await removeLocal(hash, deleteFiles, true); } catch (err: any) {
           if (err?.status !== 404) {
             console.error(`${LOG_PREFIX} Could not remove "${torrent.name}": ${err?.message}`);
             res.status(500).send('Could not remove the torrent');

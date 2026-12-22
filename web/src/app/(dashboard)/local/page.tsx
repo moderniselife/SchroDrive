@@ -4,6 +4,8 @@ import { useRef, useState } from "react"
 import useSWR from "swr"
 import { toast } from "sonner"
 import { FileUp, Lock, Pause, Play, Plus, Trash2 } from "lucide-react"
+import { DelugeImport } from "@/components/deluge-import"
+import { PrivateTrackers, type Tracker } from "@/components/private-trackers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -22,6 +24,12 @@ interface Torrent {
   size: number
   done: number
   finished: boolean
+  tracker: string | null
+  need: { ratio: number | null; minutes: number | null; both: boolean } | null
+  need_met: boolean
+  seeded_secs: number
+  leaving: boolean
+  imported: boolean
   uploaded: number
   ratio: number
   rule: { ratio: number | null; minutes: number | null }
@@ -36,6 +44,7 @@ interface Listing {
   enabled?: boolean
   status?: { interface: string | null; free_bytes: number | null; down_limit_kbps: number; up_limit_kbps: number }
   torrents?: Torrent[]
+  trackers?: Tracker[]
 }
 
 const STATES: Record<string, string> = {
@@ -61,6 +70,18 @@ function goal(rule: Torrent["rule"]) {
     rule.minutes !== null && (rule.minutes >= 60 ? `${+(rule.minutes / 60).toFixed(1)} hours` : `${rule.minutes} minutes`),
   ].filter(Boolean)
   return parts.length ? `until ${parts.join(" or ")}` : "with no limit"
+}
+
+/** How far a private torrent is with what its tracker asks for. */
+function owed(t: Torrent) {
+  if (!t.need || !t.finished) return ""
+  if (t.need_met) return " · requirement met"
+  const hours = Math.floor(t.seeded_secs / 3600)
+  const parts = [
+    t.need.ratio && `ratio ${t.need.ratio}`,
+    t.need.minutes && `${hours} of ${+(t.need.minutes / 60).toFixed(1)} hours`,
+  ].filter(Boolean)
+  return ` · still needs ${parts.join(t.need.both ? " and " : " or ")}`
 }
 
 async function send(method: string, path: string, body?: object) {
@@ -118,12 +139,15 @@ export default function LocalTorrentsPage() {
     )
   }
 
-  const { status, torrents = [] } = data
+  const { status, torrents = [], trackers = [] } = data
   const shown = limits ?? { down: String(status?.down_limit_kbps || ""), up: String(status?.up_limit_kbps || "") }
 
   return (
     <div className="space-y-6">
-      {header}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        {header}
+        <DelugeImport onDone={() => mutate()} />
+      </div>
 
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
@@ -171,6 +195,8 @@ export default function LocalTorrentsPage() {
         {status?.interface ? <>All torrent traffic goes through {status.interface}.</> : <>No VPN interface is set, so peers can see this server&apos;s address.</>}
       </p>
 
+      <PrivateTrackers trackers={trackers} onChange={() => mutate()} />
+
       <Card>
         <CardContent className="divide-y">
           {torrents.length === 0 && <p className="py-10 text-center text-muted-foreground">Nothing here yet.</p>}
@@ -186,11 +212,13 @@ export default function LocalTorrentsPage() {
                   {!t.finished && <Progress value={t.size ? (t.done / t.size) * 100 : 0} />}
                   <p className="text-sm text-muted-foreground">
                     <span className={t.state === "error" ? "text-destructive" : ""}>{STATES[t.state] ?? t.state}</span>
-                    {t.state === "seeding" && ` ${goal(t.rule)}`}
+                    {t.state === "seeding" && !t.need && ` ${goal(t.rule)}`}
+                    {t.leaving && ", then removed"}
                     {t.error && `: ${t.error}`}
                     {t.size > 0 && ` · ${t.finished ? bytes(t.size) : `${bytes(t.done)} of ${bytes(t.size)}`}`}
                     {!stopped && t.state !== "finding" && ` · ↓ ${bytes(t.down_bps)}/s · ↑ ${bytes(t.up_bps)}/s · ${t.peers} ${t.peers === 1 ? "peer" : "peers"}`}
                     {` · ratio ${t.ratio.toFixed(2)}`}
+                    {owed(t)}
                   </p>
                 </div>
                 <Button variant="ghost" size="icon" aria-label={`${stopped ? "Resume" : "Pause"} ${t.name}`}
@@ -209,7 +237,8 @@ export default function LocalTorrentsPage() {
           <DialogHeader>
             <DialogTitle>Remove this torrent?</DialogTitle>
             <DialogDescription>
-              {removing?.name}. It stops seeding.{removing?.finished ? " Its files can stay in the library, or be deleted for good." : " What was downloaded so far is deleted."}
+              {removing?.need && !removing.need_met && <strong className="mb-2 block text-destructive">Its tracker still wants it seeded. Removing it now can count against your account.</strong>}
+              {removing?.name}. It stops seeding.{removing?.finished ? removing.imported ? " Its files are still where Deluge put them. They can stay there, or be deleted for good." : " Its files can stay in the library, or be deleted for good." : " What was downloaded so far is deleted."}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

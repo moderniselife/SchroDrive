@@ -15,14 +15,18 @@ export interface TorrentFileInfo {
   /** Set by private trackers: peers may only come from that tracker. */
   private: boolean;
   trackers: string[];
+  /** Every file in order, relative to the folder it is saved in. Padding is filler, never on disk. */
+  files: Array<{ path: string; size: number; padding: boolean }>;
+  /** The part the hash is made from, exactly as it was. */
+  info: Buffer;
 }
 
-type Value = number | Buffer | Value[] | Map<string, Value>;
+export type Value = number | Buffer | Value[] | Map<string, Value>;
 
 const MAX_DEPTH = 32;
 
-/** Reads a .torrent file. Throws when it isn't one. */
-export function readTorrentFile(buf: Buffer): TorrentFileInfo {
+/** Decodes bencoded data. `infoSpan` is where a top-level "info" lies in it. Throws when it is damaged. */
+export function decode(buf: Buffer): { root: Value; infoSpan?: [number, number] } {
   let pos = 0;
   let infoSpan: [number, number] | undefined;
 
@@ -71,20 +75,53 @@ export function readTorrentFile(buf: Buffer): TorrentFileInfo {
     return bytes();
   };
 
-  const root = read(0);
+  return { root: read(0), infoSpan };
+}
+
+/** Text from a decoded value; '' when it isn't text. */
+export const text = (v: Value | undefined): string => (Buffer.isBuffer(v) ? v.toString('utf8') : '');
+
+/** Reads a .torrent file. Throws when it isn't one. */
+export function readTorrentFile(buf: Buffer): TorrentFileInfo {
+  const { root, infoSpan } = decode(buf);
   const info = root instanceof Map ? root.get('info') : undefined;
   if (!(root instanceof Map) || !(info instanceof Map) || !infoSpan) throw new Error('Not a valid .torrent file');
 
-  const text = (v: Value | undefined) => (Buffer.isBuffer(v) ? v.toString('utf8') : '');
   const tiers = root.get('announce-list');
   const listed = Array.isArray(tiers) ? tiers.flatMap((t) => (Array.isArray(t) ? t.map(text) : [])) : [];
   const hash = createHash('sha1').update(buf.subarray(...infoSpan)).digest('hex').toUpperCase();
+  const name = text(info.get('name.utf-8')) || text(info.get('name')) || `torrent-${hash.slice(0, 8)}`;
+  const list = info.get('files');
+  const files = Array.isArray(list)
+    ? list.map((f) => {
+        if (!(f instanceof Map)) throw new Error('Not a valid .torrent file');
+        const parts = f.get('path.utf-8') ?? f.get('path');
+        return {
+          path: [name, ...(Array.isArray(parts) ? parts.map(text) : [])].join('/'),
+          size: Number(f.get('length')) || 0,
+          padding: text(f.get('attr')).includes('p'),
+        };
+      })
+    : [{ path: name, size: Number(info.get('length')) || 0, padding: false }];
   return {
     hash,
-    name: text(info.get('name.utf-8')) || text(info.get('name')) || `torrent-${hash.slice(0, 8)}`,
+    name,
     private: info.get('private') === 1,
     trackers: [...new Set([text(root.get('announce')), ...listed].filter(Boolean))],
+    files,
+    info: buf.subarray(...infoSpan),
   };
+}
+
+/** The same torrent with other trackers. They aren't part of the hash. */
+export function withTrackers(t: TorrentFileInfo, trackers: string[]): Buffer {
+  const str = (s: string) => Buffer.concat([Buffer.from(`${Buffer.byteLength(s)}:`), Buffer.from(s)]);
+  const parts = [Buffer.from('d')];
+  if (trackers.length > 0) {
+    parts.push(str('announce'), str(trackers[0]), str('announce-list'), Buffer.from('l'),
+      ...trackers.flatMap((u) => [Buffer.from('l'), str(u), Buffer.from('e')]), Buffer.from('e'));
+  }
+  return Buffer.concat([...parts, str('info'), t.info, Buffer.from('e')]);
 }
 
 /** A magnet link for a public torrent, so it can be tried elsewhere later. */

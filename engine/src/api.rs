@@ -13,7 +13,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{manager::{AddRequest, Manager, View, parse_hash}, rules::SeedRule};
+use crate::{manager::{AddRequest, Manager, TrackerRules, TrackerView, View, parse_hash}, rules::SeedRule};
 
 type M = State<Arc<Manager>>;
 
@@ -41,6 +41,8 @@ pub fn router(m: Arc<Manager>, token: String) -> Router {
         .route("/torrents/{hash}/pause", post(|State(m): M, Path(h): Path<String>| paused(m, h, true)))
         .route("/torrents/{hash}/resume", post(|State(m): M, Path(h): Path<String>| paused(m, h, false)))
         .route("/torrents/{hash}/rule", put(rule))
+        .route("/trackers", get(|State(m): M| async move { Json::<Vec<TrackerView>>(m.trackers().await) }))
+        .route("/trackers/{host}", put(tracker))
         .route("/limits", put(limits))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
@@ -62,11 +64,14 @@ async fn add(State(m): M, Json(r): Json<AddRequest>) -> Res<serde_json::Value> {
 struct RemoveQuery {
     #[serde(default)]
     files: bool,
+    /// Keep seeding one that still owes its tracker, and remove it after.
+    #[serde(default)]
+    keep_owing: bool,
 }
 
 async fn remove(State(m): M, Path(h): Path<String>, Query(q): Query<RemoveQuery>) -> Res<serde_json::Value> {
-    m.remove(&parse_hash(&h)?, q.files).await?;
-    Ok(Json(json!({ "ok": true })))
+    let removed = m.remove(&parse_hash(&h)?, q.files, q.keep_owing).await?;
+    Ok(Json(json!({ "ok": true, "removed": removed })))
 }
 
 async fn paused(m: Arc<Manager>, h: String, paused: bool) -> Res<serde_json::Value> {
@@ -77,6 +82,11 @@ async fn paused(m: Arc<Manager>, h: String, paused: bool) -> Res<serde_json::Val
 async fn rule(State(m): M, Path(h): Path<String>, Json(r): Json<Option<SeedRule>>) -> Res<serde_json::Value> {
     m.set_rule(&parse_hash(&h)?, r).await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn tracker(State(m): M, Path(h): Path<String>, Json(r): Json<TrackerRules>) -> Res<Vec<TrackerView>> {
+    m.set_tracker(&h, &r).await?;
+    Ok(Json(m.trackers().await))
 }
 
 #[derive(Deserialize)]
