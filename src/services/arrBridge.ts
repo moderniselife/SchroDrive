@@ -1063,7 +1063,7 @@ async function onLocal(req: Request, res: Response, work: (hash: string) => Prom
     for (const hash of hashes) if (tracked.get(hash)?.local) await work(hash);
     res.send('Ok.');
   } catch (err: any) {
-    res.status(500).send(err?.message || 'Internal server error');
+    res.status(500).type('text').send(err?.message || 'Internal server error');
   }
 }
 
