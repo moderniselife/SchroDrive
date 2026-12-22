@@ -61,7 +61,7 @@ describe.skipIf(!ENGINE)('import from Deluge', () => {
     fs.mkdirSync(path.join(cfg, 'state'), { recursive: true });
     const show = { 'e1.mkv': randomBytes(150_000), 'sub/e2.mkv': randomBytes(90_000) };
     add('Private.Show', show, {
-      total_uploaded: 480_000, seeding_time: 86_400, mapped_files: ['Private.Show/Episode One.mkv', 'Private.Show/sub/e2.mkv'],
+      total_uploaded: 480_000, total_downloaded: 240_000, seeding_time: 86_400, mapped_files: ['Private.Show/Episode One.mkv', 'Private.Show/sub/e2.mkv'],
     }, true, { 'Episode One.mkv': show['e1.mkv'], 'sub/e2.mkv': show['sub/e2.mkv'], 'my notes.txt': Buffer.from('keep me') });
     add('Paused.Film', { 'a.mkv': randomBytes(70_000) }, { paused: 1, auto_managed: 0 });
     add('Queued.Film', { 'a.mkv': randomBytes(70_000) }, { paused: 1, auto_managed: 1 });
@@ -101,7 +101,7 @@ describe.skipIf(!ENGINE)('import from Deluge', () => {
     const results = await importDeluge(o);
     expect(results.filter((r) => r.result === 'imported').length).toBe(4);
     const show = await until(async () => { const t = await local('Private.Show'); return t.state === 'seeding' && t; });
-    expect(show).toMatchObject({ category: 'tv', private: true, uploaded: 480_000, ratio: 2, added_at: 1_700_000_000, imported: true, path: path.join(real, 'Private.Show') });
+    expect(show).toMatchObject({ category: 'tv', private: true, uploaded: 480_000, downloaded: 240_000, tracker: '127.0.0.1', ratio: 2, added_at: 1_700_000_000, imported: true, path: path.join(real, 'Private.Show') });
     expect(show.seeded_secs).toBeGreaterThanOrEqual(86_400);
     // The same data on disk, not a copy
     expect(fs.statSync(path.join(real, 'Private.Show', 'Episode One.mkv')).nlink).toBe(2);

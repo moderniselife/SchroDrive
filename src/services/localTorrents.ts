@@ -22,6 +22,32 @@ export type LocalState = 'finding' | 'checking' | 'downloading' | 'seeding' | 'p
 /** A seeding limit; null means that limit never stops it. */
 export interface SeedRule { ratio: number | null; minutes: number | null }
 
+/** What a private tracker asks for each torrent. Either is enough, unless `both`. */
+export interface Need { ratio?: number | null; minutes?: number | null; both?: boolean }
+
+export interface TrackerRules extends Need {
+  name?: string;
+  /** Keep everything from it seeding while the overall ratio is below this. */
+  keep_ratio?: number | null;
+  /** Totals its site shows now, in bytes. */
+  site_up?: number;
+  site_down?: number;
+}
+
+export interface LocalTracker extends Need {
+  host: string;
+  name: string;
+  keep_ratio: number | null;
+  uploaded: number;
+  downloaded: number;
+  /** Overall ratio there; `ratio` is what each torrent needs. */
+  overall: number | null;
+  torrents: number;
+  /** Finished torrents that haven't met the requirement yet. */
+  owing: number;
+  recovering: boolean;
+}
+
 export interface LocalTorrent {
   /** Lowercase info hash. */
   hash: string;
@@ -42,6 +68,13 @@ export interface LocalTorrent {
   peers: number;
   added_at: number;
   completed_at: number | null;
+  /** Private torrents: the tracker's host, what it asks for, and whether that is done. */
+  tracker: string | null;
+  need: Need | null;
+  need_met: boolean;
+  downloaded: number;
+  /** Removed, but still seeding what its tracker asks for. */
+  leaving: boolean;
   /** Came from another client; its files are still where that client put them. */
   imported: boolean;
   path: string | null;
@@ -183,13 +216,14 @@ export interface ExistingFiles {
   files: Array<string | null>;
   path: string;
   uploaded: number;
+  downloaded?: number;
   seeded_secs: number;
   added_at?: number;
   completed_at?: number;
 }
 
 /** Adds a magnet or a .torrent file; one it already has is left as it is. Returns its hash. */
-export async function addLocal(source: string | Buffer, opts: { name?: string; category?: string; paused?: boolean; existing?: ExistingFiles } = {}): Promise<string> {
+export async function addLocal(source: string | Buffer, opts: { name?: string; category?: string; paused?: boolean; existing?: ExistingFiles; need?: Need; tracker?: TrackerRules } = {}): Promise<string> {
   const from = Buffer.isBuffer(source) ? { torrent: source.toString('base64') } : { magnet: source };
   return (await call<{ hash: string }>('POST', '/torrents', { ...from, ...opts })).hash;
 }
@@ -198,6 +232,10 @@ export const listLocal = () => call<LocalTorrent[]>('GET', '/torrents');
 export const localStatus = () => call<Record<string, unknown>>('GET', '/status');
 export const pauseLocal = (hash: string) => call('POST', `${hashPath(hash)}/pause`);
 export const resumeLocal = (hash: string) => call('POST', `${hashPath(hash)}/resume`);
-export const removeLocal = (hash: string, files: boolean) => call('DELETE', `${hashPath(hash)}?files=${files}`);
+/** Removes a torrent. With `keepOwing`, one that still owes its tracker seeding goes once that is done (`removed: false`). */
+export const removeLocal = (hash: string, files: boolean, keepOwing = false) =>
+  call<{ removed: boolean }>('DELETE', `${hashPath(hash)}?files=${files}&keep_owing=${keepOwing}`);
+export const listTrackers = () => call<LocalTracker[]>('GET', '/trackers');
+export const setTracker = (host: string, rules: TrackerRules) => call<LocalTracker[]>('PUT', `/trackers/${encodeURIComponent(host)}`, rules);
 export const setLocalRule = (hash: string, rule: SeedRule | null) => call('PUT', `${hashPath(hash)}/rule`, rule);
 export const setLocalLimits = (limits: { down_kbps?: number; up_kbps?: number }) => call<Record<string, unknown>>('PUT', '/limits', limits);

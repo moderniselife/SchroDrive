@@ -26,7 +26,7 @@ import { runDoctor, formatDoctor } from "./services/doctor";
 import { checkUpdateSafety } from "./services/updateGuard";
 import express from "express";
 import { delugeImportStatus, importDeluge, startDelugeImport } from "./services/delugeImport";
-import { LocalTorrentsError, addLocal, listLocal, localStatus, localTorrentsOn, pauseLocal, removeLocal, resumeLocal, setLocalLimits, setLocalRule } from "./services/localTorrents";
+import { LocalTorrentsError, addLocal, listLocal, listTrackers, localStatus, localTorrentsOn, pauseLocal, removeLocal, resumeLocal, setLocalLimits, setLocalRule, setTracker, type TrackerRules } from "./services/localTorrents";
 import cors from "cors";
 import fs from "fs";
 import path from "path";
@@ -1002,16 +1002,33 @@ export function startServer() {
 
   /** GET /api/local-torrents — Every local torrent, and the client's status. `enabled: false` when it is off. */
   app.get("/api/local-torrents", local(async () => {
-    if (!localTorrentsOn()) return { enabled: false, torrents: [] };
-    const [status, torrents] = await Promise.all([localStatus(), listLocal()]);
-    return { enabled: true, status, torrents };
+    if (!localTorrentsOn()) return { enabled: false, torrents: [], trackers: [] };
+    const [status, torrents, trackers] = await Promise.all([localStatus(), listLocal(), listTrackers()]);
+    return { enabled: true, status, torrents, trackers };
   }));
 
-  /** POST /api/local-torrents — Adds `{ magnet }` or `{ torrent }` (a base64 .torrent file) straight to it. */
+  /** Tracker rules from a request, keeping only what we know. */
+  const rulesFrom = (b: any): TrackerRules => {
+    const n = (v: unknown) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
+    const minutes = n(b?.minutes);
+    return {
+      ...(typeof b?.name === "string" ? { name: b.name.slice(0, 80) } : {}),
+      ratio: n(b?.ratio), minutes: minutes === null ? null : Math.ceil(minutes), both: b?.both === true, keep_ratio: n(b?.keep_ratio),
+      ...(n(b?.site_up) !== null ? { site_up: Math.round(n(b.site_up)!) } : {}),
+      ...(n(b?.site_down) !== null ? { site_down: Math.round(n(b.site_down)!) } : {}),
+    };
+  };
+
+  /**
+   * POST /api/local-torrents — Adds `{ magnet }` or `{ torrent }` (a base64 .torrent file) straight to it.
+   * `need` is what this torrent's tracker asks for, `tracker` the rules of the tracker itself.
+   */
   app.post("/api/local-torrents", express.json({ limit: "16mb" }), local(async (req) => {
-    const { magnet, torrent, name } = req.body || {};
+    const { magnet, torrent, name, category, need, tracker } = req.body || {};
     if (!magnet && !torrent) throw new LocalTorrentsError("Send a magnet link or a .torrent file", 400);
-    return { hash: await addLocal(torrent ? Buffer.from(String(torrent), "base64") : String(magnet), { name }) };
+    return { hash: await addLocal(torrent ? Buffer.from(String(torrent), "base64") : String(magnet), {
+      name, category: String(category || ""), ...(need ? { need: rulesFrom(need) } : {}), ...(tracker ? { tracker: rulesFrom(tracker) } : {}),
+    }) };
   }));
 
   /** PUT /api/local-torrents/limits — `{ down_kbps?, up_kbps? }`, 0 for unlimited. Lasts until a restart. */
@@ -1030,6 +1047,9 @@ export function startServer() {
   }));
   app.get("/api/local-torrents/import", local(async () => ({ import: delugeImportStatus() })));
 
+  /** PUT /api/local-torrents/trackers/:host — What a private tracker asks for: `{ name, ratio, minutes, both, keep_ratio, site_up?, site_down? }`. */
+  app.put("/api/local-torrents/trackers/:host", local(async (req) => ({ trackers: await setTracker(String(req.params.host), rulesFrom(req.body)) })));
+
   app.post("/api/local-torrents/:hash/pause", local(async (req) => { await pauseLocal(String(req.params.hash)); return {}; }));
   app.post("/api/local-torrents/:hash/resume", local(async (req) => { await resumeLocal(String(req.params.hash)); return {}; }));
 
@@ -1041,10 +1061,12 @@ export function startServer() {
     return {};
   }));
 
-  /** DELETE /api/local-torrents/:hash?files=true — Removes it; finished files stay unless `files=true`. */
+  /**
+   * DELETE /api/local-torrents/:hash?files=true — Removes it; finished files stay unless `files=true`.
+   * With `keep_owing=true` one that still owes its tracker seeding goes after that (`removed: false`).
+   */
   app.delete("/api/local-torrents/:hash", local(async (req) => {
-    await removeLocal(String(req.params.hash), req.query.files === "true");
-    return {};
+    return { removed: (await removeLocal(String(req.params.hash), req.query.files === "true", req.query.keep_owing === "true")).removed };
   }));
 
   // ===========================================================================

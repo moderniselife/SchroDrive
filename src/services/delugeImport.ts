@@ -146,6 +146,7 @@ async function importOne(hash: string, value: Value, o: ImportOptions & { dryRun
         files,
         path: top.size === 1 && !path.isAbsolute(names[0]) ? path.join(folder, [...top][0]) : folder,
         uploaded: num(data.get('total_uploaded')),
+        downloaded: num(data.get('total_downloaded')),
         seeded_secs: num(data.get('seeding_time')),
         added_at: num(data.get('added_time')) || undefined,
         completed_at: num(data.get('completed_time')) || undefined,

@@ -23,7 +23,7 @@ use librqbit::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::{Config, rules::{Counter, SeedRule, folder_name, ratio}};
+use crate::{Config, rules::{Counter, Need, SeedRule, Tracker, folder_name, ratio}};
 
 const TICK: Duration = Duration::from_secs(2);
 const SAVE_EVERY: Duration = Duration::from_secs(15);
@@ -62,6 +62,17 @@ struct Entry {
     library: Option<PathBuf>,
     #[serde(default)]
     hard_linked: bool,
+    /// The private tracker it came from, by host name.
+    #[serde(default)]
+    tracker: Option<String>,
+    /// What the tracker said this very torrent needs. The tracker's own rule goes first.
+    #[serde(default)]
+    need: Option<Need>,
+    #[serde(default)]
+    downloaded: u64,
+    /// Someone removed it before the tracker's requirement was met. It goes once it has been.
+    #[serde(default)]
+    leaving: Option<bool>,
     /// Brought over from another client: the files where that client keeps them. `library` is then
     /// that place too, and nothing is put in our own library.
     #[serde(default)]
@@ -77,6 +88,8 @@ struct State {
     entries: HashMap<Id20, Entry>,
     /// Magnets being looked up now.
     resolving: HashMap<Id20, tokio::task::JoinHandle<()>>,
+    /// Private trackers by host name.
+    trackers: HashMap<String, Tracker>,
     dirty: bool,
 }
 
@@ -84,6 +97,7 @@ pub struct Manager {
     cfg: Config,
     session: Arc<Session>,
     state: Mutex<State>,
+    saving: Mutex<()>,
 }
 
 #[derive(Serialize)]
@@ -114,6 +128,13 @@ pub struct View {
     pub peers: usize,
     pub added_at: u64,
     pub completed_at: Option<u64>,
+    /// Private torrents: the tracker's host, what it asks for, and whether that is done.
+    pub tracker: Option<String>,
+    pub need: Option<Need>,
+    pub need_met: bool,
+    pub downloaded: u64,
+    /// Removed, but still seeding what the tracker asks for.
+    pub leaving: bool,
     /// Came from another client, and its files are still where that client put them.
     pub imported: bool,
     /// Where the finished files are.
@@ -134,6 +155,40 @@ pub struct AddRequest {
     pub rule: Option<SeedRule>,
     /// The files are already on this machine, from another client.
     pub existing: Option<Existing>,
+    /// What the tracker says this torrent needs.
+    pub need: Option<Need>,
+    /// The rules of the tracker it comes from. They replace the ones we have.
+    pub tracker: Option<TrackerRules>,
+}
+
+#[derive(Deserialize)]
+pub struct TrackerRules {
+    pub name: Option<String>,
+    #[serde(flatten)]
+    pub need: Need,
+    #[serde(default)]
+    pub keep_ratio: Option<f64>,
+    /// Our totals as the tracker's own site shows them now, in bytes.
+    pub site_up: Option<u64>,
+    pub site_down: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub struct TrackerView {
+    pub host: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub need: Need,
+    pub keep_ratio: Option<f64>,
+    pub uploaded: i64,
+    pub downloaded: i64,
+    /// Our overall ratio there. `ratio` is what each torrent needs.
+    pub overall: Option<f64>,
+    pub torrents: usize,
+    /// Finished torrents that haven't met the requirement yet.
+    pub owing: usize,
+    /// Everything is kept seeding because the overall ratio is below the target.
+    pub recovering: bool,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +199,8 @@ pub struct Existing {
     pub path: PathBuf,
     #[serde(default)]
     pub uploaded: u64,
+    #[serde(default)]
+    pub downloaded: u64,
     #[serde(default)]
     pub seeded_secs: u64,
     pub added_at: Option<u64>,
@@ -169,6 +226,30 @@ fn free_space(dir: &Path) -> Option<u64> {
             st.f_bavail as u64 * st.f_frsize as u64
         })
     }
+}
+
+/// A tracker's host name, never the rest of its address: that holds the passkey.
+fn host_of<'a>(mut urls: impl Iterator<Item = &'a str>) -> Option<String> {
+    urls.find_map(|u| {
+        let rest = u.split_once("://")?.1;
+        let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+        let host = if host.starts_with('[') { host.split(']').next()?.trim_start_matches('[') } else { host.split(':').next()? };
+        (!host.is_empty()).then(|| host.to_lowercase())
+    })
+}
+
+/// Our totals on a tracker, from the torrents we have.
+fn totals(entries: &HashMap<Id20, Entry>, host: &str) -> (u64, u64) {
+    entries.values().filter(|e| e.tracker.as_deref() == Some(host)).fold((0, 0), |(u, d), e| (u + e.uploaded, d + e.downloaded))
+}
+
+/// What a torrent's tracker asks for: its own rules when set, else what came with the torrent.
+fn need_of(e: &Entry, trackers: &HashMap<String, Tracker>) -> Option<Need> {
+    if !e.private {
+        return None;
+    }
+    let rules = e.tracker.as_ref().and_then(|h| trackers.get(h)).map(|t| t.need);
+    rules.filter(Need::is_set).or(e.need.filter(Need::is_set))
 }
 
 /// Puts another client's files where we seed from, as links, so nothing is copied and that client's
@@ -230,6 +311,11 @@ impl Manager {
 
         // Many containers have no IPv6 at all, and asking for it there is an error.
         let ipv4_only = std::net::UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, 0)).is_err();
+        let trackers = match std::fs::read(cfg.state.join("trackers.json")) {
+            Ok(b) => serde_json::from_slice(&b).context("trackers.json is damaged")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Err(e) => return Err(e).context("can't read trackers.json"),
+        };
         let session = Session::new_with_opts(cfg.dir.join("data"), SessionOptions {
             dht: cfg.dht.then(|| DhtSessionConfig {
                 persistence: Some(DhtPersistenceConfig { config_filename: Some(cfg.state.join("dht.json")), ..Default::default() }),
@@ -253,7 +339,7 @@ impl Manager {
             ..Default::default()
         }).await.context("can't start the torrent session")?;
 
-        let m = Arc::new(Self { cfg, session, state: Mutex::new(State { entries, ..Default::default() }) });
+        let m = Arc::new(Self { cfg, session, saving: Mutex::new(()), state: Mutex::new(State { entries, trackers, ..Default::default() }) });
         let t = m.clone();
         tokio::spawn(async move {
             let (mut last, mut saved) = (Instant::now(), Instant::now());
@@ -293,24 +379,26 @@ impl Manager {
     }
 
     async fn save(&self) {
-        let json = {
+        // Held throughout, so an older list can never be written over a newer one.
+        let _writing = self.saving.lock().await;
+        let (json, trackers) = {
             let mut st = self.state.lock().await;
             if !std::mem::take(&mut st.dirty) {
                 return;
             }
             let all: HashMap<String, &Entry> = st.entries.iter().map(|(h, e)| (h.as_string(), e)).collect();
-            serde_json::to_vec_pretty(&all)
+            (serde_json::to_vec_pretty(&all), serde_json::to_vec_pretty(&st.trackers))
         };
-        let file = self.cfg.state.join("torrents.json");
-        let tmp = file.with_extension("tmp");
-        let res = json.map_err(anyhow::Error::from).and_then(|j| {
+        let write = |name: &str, json: serde_json::Result<Vec<u8>>| -> anyhow::Result<()> {
             use std::io::Write;
+            let file = self.cfg.state.join(name);
+            let tmp = file.with_extension("tmp");
             let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(&j)?;
+            f.write_all(&json?)?;
             f.sync_all()?;
             Ok(std::fs::rename(&tmp, &file)?)
-        });
-        if let Err(e) = res {
+        };
+        if let Err(e) = write("torrents.json", json).and_then(|_| write("trackers.json", trackers)) {
             tracing::error!("can't save the torrent list: {e:#}");
             self.state.lock().await.dirty = true;
         }
@@ -321,21 +409,31 @@ impl Manager {
         let file = r.torrent.as_deref()
             .map(|b| base64::engine::general_purpose::STANDARD.decode(b).context("the .torrent file isn't valid base64"))
             .transpose()?;
-        let (hash, name, private) = match (&file, &r.magnet) {
+        let (hash, name, private, tracker) = match (&file, &r.magnet) {
             (Some(b), _) => {
                 let t = torrent_from_bytes(b).ok().context("not a valid .torrent file")?;
                 let name = t.info.data.name.as_ref().map(|n| String::from_utf8_lossy(n.as_ref()).into_owned());
-                (t.info_hash, name, t.info.data.private)
+                let announce = t.announce.iter().chain(t.announce_list.iter().flatten()).filter_map(|u| std::str::from_utf8(u.as_ref()).ok());
+                (t.info_hash, name, t.info.data.private, host_of(announce).filter(|_| t.info.data.private))
             }
             (None, Some(m)) => {
                 let m = Magnet::parse(m).ok().context("not a valid magnet link")?;
-                (m.as_id20().context("only v1 torrents are supported")?, m.name, false)
+                (m.as_id20().context("only v1 torrents are supported")?, m.name, false, None)
             }
             (None, None) => bail!("send a magnet link or a .torrent file"),
         };
         let key = hash.as_string();
-        if self.state.lock().await.entries.contains_key(&hash) {
-            return Ok(key);
+        {
+            let mut st = self.state.lock().await;
+            if let (Some(host), Some(rules)) = (&tracker, &r.tracker) {
+                Self::apply_rules(&mut st, host, rules);
+            }
+            if let Some(e) = st.entries.get_mut(&hash) {
+                // Wanted again after all
+                e.leaving = None;
+                st.dirty = true;
+                return Ok(key);
+            }
         }
         let mut options = self.options(&hash, r.paused);
         let mut hard_linked = false;
@@ -379,11 +477,15 @@ impl Manager {
                 completed_at: r.existing.as_ref().map(|x| x.completed_at.unwrap_or_else(now)),
                 uploaded: r.existing.as_ref().map_or(0, |x| x.uploaded),
                 seeded_secs: r.existing.as_ref().map_or(0, |x| x.seeded_secs),
+                downloaded: r.existing.as_ref().map_or(0, |x| x.downloaded),
                 rule: r.rule,
                 hold: r.paused.then_some(Hold::User),
                 library: r.existing.as_ref().map(|x| x.path.clone()),
                 hard_linked,
                 originals: r.existing.map(|x| x.files.into_iter().flatten().collect()).unwrap_or_default(),
+                tracker,
+                need: r.need,
+                leaving: None,
                 counter: Counter::default(),
                 error: None,
             });
@@ -426,8 +528,23 @@ impl Manager {
 
     async fn tick(self: &Arc<Self>, elapsed: Duration) {
         let free = free_space(&self.cfg.dir).unwrap_or(u64::MAX);
-        let mut st = self.state.lock().await;
+        let mut guard = self.state.lock().await;
+        let st = &mut *guard;
         let hashes: Vec<Id20> = st.entries.keys().copied().collect();
+        // Trackers where the overall ratio is below the target, for resting and for seeding torrents
+        let mut wake = HashSet::new();
+        let mut stay = HashSet::new();
+        for (host, t) in &st.trackers {
+            let (up, down) = totals(&st.entries, host);
+            let overall = t.overall(up, down);
+            if t.needs_more(overall, true) {
+                wake.insert(host.clone());
+            }
+            if t.needs_more(overall, false) {
+                stay.insert(host.clone());
+            }
+        }
+        let mut leave = vec![];
         for h in hashes {
             let Some(t) = self.handle(&h) else {
                 let e = &st.entries[&h];
@@ -441,6 +558,14 @@ impl Manager {
             let s = t.stats();
             let live = matches!(s.state, TorrentStatsState::Live);
             let mut dirty = false;
+            if e.private && e.tracker.is_none() {
+                e.tracker = host_of(t.shared().trackers.iter().map(|u| u.as_str()));
+                dirty |= e.tracker.is_some();
+            }
+            if e.originals.is_empty() && s.progress_bytes > e.downloaded {
+                e.downloaded = s.progress_bytes;
+                dirty = true;
+            }
             if live {
                 let up = e.counter.advance(s.uploaded_bytes);
                 e.uploaded += up;
@@ -462,8 +587,25 @@ impl Manager {
                 }
                 dirty = true;
             }
-            // Rules
-            if e.hold.is_none() && s.finished && e.library.is_some() && self.rule(e).reached(ratio(e.uploaded, s.total_bytes), e.seeded_secs) {
+            // Rules. A torrent's own rule is a person's choice and wins; then what its tracker asks
+            // for, with the overall ratio; then the server's rule for its kind.
+            let r = ratio(e.uploaded, s.total_bytes);
+            let need = need_of(e, &st.trackers);
+            let on = |set: &HashSet<String>| e.tracker.as_ref().is_some_and(|t| set.contains(t));
+            let enough = match (e.rule, need) {
+                (Some(rule), _) => rule.reached(r, e.seeded_secs),
+                (None, Some(n)) => n.met(r, e.seeded_secs) && !on(&stay),
+                (None, None) => self.rule(e).reached(r, e.seeded_secs) && !on(&stay),
+            };
+            if let Some(files) = e.leaving && s.finished && need.is_none_or(|n| n.met(r, e.seeded_secs)) {
+                leave.push((h, files));
+                continue;
+            }
+            if e.hold == Some(Hold::Seeded) && e.rule.is_none() && on(&wake) {
+                tracing::info!("seeding {} again: the overall ratio on {} is low", e.name, e.tracker.as_deref().unwrap_or(""));
+                e.hold = None;
+                dirty = true;
+            } else if e.hold.is_none() && s.finished && e.library.is_some() && enough {
                 tracing::info!("seeded enough: {} (ratio {:.2})", e.name, ratio(e.uploaded, s.total_bytes));
                 e.hold = Some(Hold::Seeded);
                 dirty = true;
@@ -487,6 +629,13 @@ impl Manager {
                 let _ = self.session.unpause(&t).await;
             }
             st.dirty |= dirty;
+        }
+        drop(guard);
+        for (h, files) in leave {
+            match self.remove(&h, files, false).await {
+                Ok(_) => tracing::info!("removed {}: its tracker's requirement is met", h.as_string()),
+                Err(e) => tracing::warn!("can't remove {}: {e:#}", h.as_string()),
+            }
         }
     }
 
@@ -544,9 +693,37 @@ impl Manager {
     }
 
     /// Removes a torrent. Without `files`, a finished torrent's files stay in the library.
-    pub async fn remove(&self, h: &Id20, files: bool) -> anyhow::Result<()> {
+    ///
+    /// With `keep_owing`, one that still owes its tracker seeding goes only when that is done, and
+    /// the answer is `false`. Its library copy goes now if `files` says so: that is what was asked.
+    pub async fn remove(&self, h: &Id20, files: bool, keep_owing: bool) -> anyhow::Result<bool> {
         let mut st = self.state.lock().await;
+        if keep_owing {
+            let size = self.handle(h).map(|t| t.stats()).filter(|s| s.finished).map(|s| s.total_bytes);
+            let st = &mut *st;
+            let e = st.entries.get_mut(h).context("no such torrent")?;
+            let owes = need_of(e, &st.trackers).zip(size).is_some_and(|(n, size)| !n.met(ratio(e.uploaded, size), e.seeded_secs));
+            if owes {
+                tracing::info!("{} was removed but still owes its tracker seeding; it goes when that is done", e.name);
+                e.leaving = Some(files);
+                if e.hold == Some(Hold::User) {
+                    e.hold = None;
+                }
+                st.dirty = true;
+                // Not when the library is only links to the data, or is the files themselves
+                if files && e.hard_linked && e.originals.is_empty() && let Some(lib) = &e.library {
+                    let _ = tokio::fs::remove_dir_all(lib).await;
+                }
+                return Ok(false);
+            }
+        }
         let e = st.entries.remove(h).context("no such torrent")?;
+        if let Some(host) = &e.tracker {
+            // The tracker still counts it, so our totals there must too
+            let t = st.trackers.entry(host.clone()).or_default();
+            t.base_up += e.uploaded as i64;
+            t.base_down += e.downloaded as i64;
+        }
         if let Some(task) = st.resolving.remove(h) {
             task.abort();
         }
@@ -583,7 +760,69 @@ impl Manager {
         } else if files && let Some(lib) = &e.library {
             let _ = tokio::fs::remove_dir_all(lib).await;
         }
+        Ok(true)
+    }
+
+    fn apply_rules(st: &mut State, host: &str, r: &TrackerRules) {
+        let (up, down) = totals(&st.entries, host);
+        let t = st.trackers.entry(host.to_string()).or_default();
+        if let Some(n) = &r.name {
+            t.name = n.trim().to_string();
+        }
+        t.need = r.need;
+        t.keep_ratio = r.keep_ratio;
+        if let Some(site) = r.site_up {
+            t.base_up = site as i64 - up as i64;
+        }
+        if let Some(site) = r.site_down {
+            t.base_down = site as i64 - down as i64;
+        }
+        st.dirty = true;
+        // Decide again about those that stopped under the old rules
+        for e in st.entries.values_mut().filter(|e| e.tracker.as_deref() == Some(host)) {
+            if e.hold == Some(Hold::Seeded) && e.rule.is_none() {
+                e.hold = None;
+            }
+        }
+    }
+
+    pub async fn set_tracker(&self, host: &str, r: &TrackerRules) -> anyhow::Result<()> {
+        let host = host.trim().to_lowercase();
+        if host.is_empty() || host.contains(['/', ' ', '@']) {
+            bail!("give the tracker's host name only, such as tracker.example.org");
+        }
+        Self::apply_rules(&mut *self.state.lock().await, &host, r);
+        self.save().await;
         Ok(())
+    }
+
+    /// Every private tracker we have rules or torrents for.
+    pub async fn trackers(&self) -> Vec<TrackerView> {
+        let st = self.state.lock().await;
+        let hosts: std::collections::BTreeSet<&String> = st.trackers.keys().chain(st.entries.values().filter_map(|e| e.tracker.as_ref())).collect();
+        hosts.into_iter().map(|host| {
+            let t = st.trackers.get(host).cloned().unwrap_or_default();
+            let (up, down) = totals(&st.entries, host);
+            let overall = t.overall(up, down);
+            let here = || st.entries.iter().filter(|(_, e)| e.tracker.as_ref() == Some(host));
+            TrackerView {
+                name: if t.name.is_empty() { host.clone() } else { t.name.clone() },
+                need: t.need,
+                keep_ratio: t.keep_ratio,
+                uploaded: (up as i64 + t.base_up).max(0),
+                downloaded: (down as i64 + t.base_down).max(0),
+                overall,
+                torrents: here().count(),
+                owing: here().filter(|(h, e)| e.library.is_some() && !self.met(h, e, &st.trackers)).count(),
+                recovering: t.needs_more(overall, true),
+                host: host.clone(),
+            }
+        }).collect()
+    }
+
+    fn met(&self, h: &Id20, e: &Entry, trackers: &HashMap<String, Tracker>) -> bool {
+        let size = self.handle(h).map_or(0, |t| t.stats().total_bytes);
+        need_of(e, trackers).is_none_or(|n| n.met(ratio(e.uploaded, size), e.seeded_secs))
     }
 
     pub fn limits(&self) -> LimitsConfig {
@@ -616,12 +855,12 @@ impl Manager {
 
     pub async fn list(&self) -> Vec<View> {
         let st = self.state.lock().await;
-        let mut out: Vec<View> = st.entries.iter().map(|(h, e)| self.view(h, e)).collect();
+        let mut out: Vec<View> = st.entries.iter().map(|(h, e)| self.view(h, e, &st.trackers)).collect();
         out.sort_by(|a, b| b.added_at.cmp(&a.added_at).then_with(|| a.hash.cmp(&b.hash)));
         out
     }
 
-    fn view(&self, h: &Id20, e: &Entry) -> View {
+    fn view(&self, h: &Id20, e: &Entry, trackers: &HashMap<String, Tracker>) -> View {
         let t = self.handle(h);
         let s = t.as_ref().map(|t| t.stats());
         let size = s.as_ref().map_or(0, |s| s.total_bytes);
@@ -665,6 +904,11 @@ impl Manager {
             peers: live.map_or(0, |l| l.snapshot.peer_stats.live as usize),
             added_at: e.added_at,
             completed_at: e.completed_at,
+            tracker: e.tracker.clone(),
+            need: need_of(e, trackers),
+            need_met: finished && need_of(e, trackers).is_none_or(|n| n.met(ratio(e.uploaded, size), e.seeded_secs)),
+            downloaded: e.downloaded,
+            leaving: e.leaving.is_some(),
             imported: !e.originals.is_empty(),
             path: e.library.clone(),
             files,
