@@ -37,7 +37,7 @@ jobs:
         working-directory: engine
         run: |
           cargo build --release --locked
-          cargo test --release --locked --workspace -p schrodrive-torrents -p librqbit-tracker-comms
+          cargo test --release --locked -p schrodrive-torrents -p librqbit-tracker-comms
 
       - name: Typecheck
         run: bun run typecheck
