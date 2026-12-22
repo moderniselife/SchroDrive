@@ -35,6 +35,8 @@ export interface ScraperResult {
   seeders?: number;
   size?: number;
   source: string;  // e.g. 'torrentio', 'comet', 'mediafusion'
+  /** The torrent's own name, where `title` is that of the one file in it. */
+  torrentName?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -115,6 +117,8 @@ export function parseStremioStreams(
   for (const s of streams) {
     const title = s.behaviorHints?.filename || s.title || s.name || "";
     const parsed = parseQualityFromName(s.name || "");
+    // Torrentio puts seeders and size in the title: "Some.Release\n👤 42 💾 2.1 GB ⚙️ Site"
+    const extra = parseQualityFromName((s.title || "").split("\n").slice(1).join("\n").replace(/⚙️?/g, ""));
 
     let magnetUrl: string | undefined;
     let infoHash: string | undefined;
@@ -134,9 +138,10 @@ export function parseStremioStreams(
       title,
       magnetUrl,
       infoHash,
-      seeders: parsed.seeders,
-      size: parsed.size,
+      seeders: parsed.seeders ?? extra.seeders,
+      size: parsed.size ?? extra.size,
       source,
+      torrentName: s.infoHash ? (s.title || "").split("\n")[0].trim() || undefined : undefined,
     });
   }
 

@@ -8,6 +8,7 @@ import {
   HardDrive,
   FolderOpen,
   Plus,
+  Radar,
   Search,
   Server,
   Activity,
@@ -55,6 +56,7 @@ const navigation = [
     title: "System",
     items: [
       { name: "Health", href: "/health", icon: HeartPulse },
+      { name: "Indexers", href: "/indexers", icon: Radar },
       { name: "Virtual Mounts", href: "/mounts", icon: HardDrive },
       { name: "Services", href: "/services", icon: Server },
       { name: "Logs", href: "/logs", icon: ScrollText },

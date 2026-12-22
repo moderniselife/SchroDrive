@@ -15,6 +15,7 @@ import { config } from "../core/config";
 import { getConfiguredMountReadiness, getExternalWebdavStatus, getBridgeStatuses, rcloneCacheDir } from "./mount";
 import { plexAutoUpdateWarning } from "./plexHeal";
 import { archivedRDTorrents } from "../core/rdLinks";
+import { getProviderName, isIndexerConfigured, searchProblems } from "../indexers/index";
 import { plexPathToLocal, existsAsync } from "./cacheWarmer";
 
 export type CheckStatus = "ok" | "warn" | "fail";
@@ -249,6 +250,13 @@ export function archiveCheck(archived: Map<string, string>): Check[] {
 }
 
 /** Runs every check. */
+async function indexerChecks(): Promise<Check[]> {
+  if (!isIndexerConfigured()) return [];
+  const problems = await searchProblems();
+  if (!problems.length) return [ok("Indexers", `searching ${getProviderName()}`)];
+  return problems.map((p) => warn("Indexers", p, p.startsWith("Prowlarr") ? "Fix it in Prowlarr, or use SchroDrive's own indexers instead (Indexers page)" : "See the Indexers page"));
+}
+
 export async function runDoctor(): Promise<Check[]> {
   const groups = await Promise.all([
     mountChecks().catch((e) => [fail("Mounts", `check failed: ${e?.message}`)]),
@@ -257,6 +265,7 @@ export async function runDoctor(): Promise<Check[]> {
     plexChecks().catch((e) => [fail("Plex", `check failed: ${e?.message}`)]),
     providerChecks().catch((e) => [fail("Providers", `check failed: ${e?.message}`)]),
     tmdbCheck().then((c) => [c]),
+    indexerChecks().catch((e) => [warn("Indexers", `check failed: ${e?.message}`)]),
     Promise.resolve(archiveCheck(archivedRDTorrents())),
     fs.promises.readFile("/proc/self/mountinfo", "utf8").then(stackedMountCheck, () => []),
   ]);

@@ -31,7 +31,11 @@ import cors from "cors";
 import fs from "fs";
 import path from "path";
 import { config, providersSet } from "./core/config";
-import { searchIndexer, pickBestResult, getMagnet, getProviderName, isIndexerConfigured } from "./indexers/index";
+import crypto from "crypto";
+import { searchIndexer, searchIndexers, searchScrapers, searchProblems, pickBestResult, getMagnet, getProviderName, isIndexerConfigured, isAnyScraperConfigured } from "./indexers/index";
+import { addIndexer, availableIndexers, importFromProwlarr, listIndexers, refreshDefinitions, removeIndexer, searchBuiltin, testIndexer, updateIndexer, IndexerError } from "./indexers/builtin";
+import { resolveIndexerLink, withoutKey } from "./indexers/download";
+import { capsXml, errorXml, feedXml, queryText } from "./indexers/torznab";
 import { registry, type DebridProvider, type TorrentInfo, type DownloadInfo } from "./providers";
 import { startOverseerrPoller } from "./services/overseerr";
 import { startAutoUpdater } from "./services/autoUpdate";
@@ -881,6 +885,10 @@ export function startServer() {
    * Query params:
    * - `q` (required) — The search query string.
    * - `categories` (optional) — Comma-separated category IDs.
+   * - `imdbId`, `season`, `episode` (optional) — What is wanted, for the trackers that can look it up;
+   *   with `imdbId` the scrapers (Torrentio, Comet, Zilean, Mediafusion) are searched as well.
+   *
+   * `problems` lists what is wrong with the indexers, when something is.
    */
   app.get("/api/search", async (req, res) => {
     try {
@@ -891,35 +899,64 @@ export function startServer() {
         return res.status(400).json({ ok: false, error: "Missing query parameter 'q'" });
       }
 
-      if (!isIndexerConfigured()) {
+      // Asking by IMDb number brings the scrapers in; a plain search works as it always has
+      const imdbId = /^tt\d+$/.test(String(req.query.imdbId || "")) ? String(req.query.imdbId) : undefined;
+      const number = (v: unknown) => (/^\d{1,5}$/.test(String(v ?? "")) ? Number(v) : undefined);
+      const [season, episode] = [number(req.query.season), number(req.query.episode)];
+      const scrape = !!imdbId && isAnyScraperConfigured();
+
+      if (!isIndexerConfigured() && !scrape) {
         return res.status(503).json({ 
           ok: false, 
-          error: "No indexer configured. Set Jackett or Prowlarr in settings.",
+          error: "No indexer configured. Add some on the Indexers page, or set Jackett or Prowlarr in settings.",
           results: [],
         });
       }
 
-      console.log(`[${new Date().toISOString()}][api/search] searching`, { query, categories });
-      const results = await searchIndexer(query, { categories });
-      
+      console.log(`[${new Date().toISOString()}][api/search] searching`, { query, categories, imdbId, season, episode });
+      const series = season !== undefined;
+      const [found, scraped] = await Promise.all([
+        isIndexerConfigured()
+          ? searchIndexers(query, { categories, imdbId, season, episode }).catch((err) => {
+            if (!scrape) throw err;
+            return { results: [], problems: [String(err?.message || err)] };
+          })
+          : { results: [], problems: [] },
+        // The scrapers know episodes, not seasons: the first one brings up the packs it is in
+        scrape ? searchScrapers(query, { imdbId, mediaType: series ? "series" : "movie", season, episode: series ? episode ?? 1 : undefined }) : [],
+      ]);
+      const problems = imdbId || !found.results.length ? [...new Set([...found.problems, ...await searchProblems()])] : found.problems;
+
       // Normalise results to a consistent shape regardless of indexer response format
-      const mappedResults = results.map((r: any) => ({
+      const mappedResults = found.results.map((r: any) => ({
         title: r.title || r.Title,
         size: r.size || r.Size || 0,
         seeders: r.seeders || r.Seeders || 0,
         leechers: r.leechers || r.Leechers || 0,
-        magnetUrl: r.magnetUrl || r.MagnetUrl || r.downloadUrl || r.DownloadUrl,
+        magnetUrl: r.magnetUrl || r.MagnetUrl || (r.downloadUrl?.startsWith("indexer:") ? undefined : r.downloadUrl) || r.DownloadUrl,
+        // For POST /api/add, when there is no magnet
+        downloadUrl: withoutKey(r.downloadUrl || r.DownloadUrl),
         infoHash: r.infoHash || r.InfoHash,
         indexer: r.indexer || r.Indexer || "Unknown",
         publishDate: r.publishDate || r.PublishDate,
         categories: r.categories || r.Categories || [],
+        ...(r.private ? { private: true } : {}),
       }));
+      const hashes = new Set(mappedResults.map((r) => String(r.infoHash || "").toLowerCase()).filter(Boolean));
+      for (const r of scraped) {
+        if (!r.infoHash || hashes.has(r.infoHash)) continue;
+        mappedResults.push({
+          title: r.torrentName || r.title, size: r.size || 0, seeders: r.seeders || 0, leechers: 0, magnetUrl: r.magnetUrl, downloadUrl: undefined,
+          infoHash: r.infoHash, indexer: r.source, publishDate: undefined, categories: [],
+        });
+      }
 
       res.json({ 
         ok: true, 
         results: mappedResults,
         provider: getProviderName(),
         count: mappedResults.length,
+        ...(problems.length ? { problems } : {}),
       });
     } catch (err: any) {
       console.error(`[${new Date().toISOString()}][api/search] error`, err.message);
@@ -935,7 +972,7 @@ export function startServer() {
    * POST /api/add — Adds a magnet link to the specified (or default) provider.
    *
    * Request body:
-   * - `magnet` (required) — The magnet URI to add.
+   * - `magnet` (required) — The magnet URI to add, or the `downloadUrl` of a search result.
    * - `name` (optional) — Human-readable name for the torrent.
    * - `category` (optional) — `music`, `audiobooks` or `books`: what the release is. Only used when `MEDIA_EXTRA_VIEWS` is on.
    * - `provider` (optional) — T    * For Real-Debrid, automatically selects all files after adding.
@@ -975,16 +1012,91 @@ export function startServer() {
         // Use configured strategy
         const addStrategy = (config as any).addStrategy || 'all';
         console.log(`[${new Date().toISOString()}][api/add] adding with strategy '${addStrategy}'`, { name });
-        const { results } = await registry.addMagnetWithStrategy(magnet, name, addStrategy);
+        const { results } = await registry.addMagnetWithStrategy(magnet, name, addStrategy, true);
         const anySuccess = results.some(r => r.success);
         if (!anySuccess) {
-          return res.status(503).json({ ok: false, error: "Failed to add to any provider", results });
+          return res.status(503).json({ ok: false, error: results.map(r => r.error).filter(Boolean).join(". ") || "Failed to add to any provider", results });
         }
         res.json({ ok: true, results });
       }
     } catch (err: any) {
       console.error(`[${new Date().toISOString()}][api/add] error`, err.message);
       res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  // ===========================================================================
+  // Built-in indexers
+  // ===========================================================================
+
+  const indexers = (work: (req: express.Request) => Promise<object>) => async (req: express.Request, res: express.Response) => {
+    try {
+      res.json({ ok: true, ...(await work(req)) });
+    } catch (err: any) {
+      res.status(err instanceof IndexerError ? 400 : 500).json({ ok: false, error: err.message });
+    }
+  };
+  const change = (b: any) => ({
+    ...(typeof b?.name === "string" ? { name: b.name.slice(0, 80) } : {}),
+    ...(typeof b?.url === "string" ? { url: b.url } : {}),
+    ...(typeof b?.enabled === "boolean" ? { enabled: b.enabled } : {}),
+    ...(b?.settings && typeof b.settings === "object" ? { settings: b.settings } : {}),
+  });
+
+  /** GET /api/indexers — The indexers that were added and how they are doing, and what is wrong with searching (`problems`). */
+  app.get("/api/indexers", indexers(async () => {
+    await refreshDefinitions().catch(() => undefined);
+    return { indexers: listIndexers(), problems: await searchProblems(), prowlarr: !!(config.prowlarrUrl && config.prowlarrApiKey), feed: !!config.indexerApiKey };
+  }));
+  /** GET /api/indexers/available — Every tracker that can be added, and what it needs. */
+  app.get("/api/indexers/available", indexers(async () => availableIndexers()));
+  /** POST /api/indexers — Adds one: `{ definition, name?, url?, settings? }`. It is tried straight away. */
+  app.post("/api/indexers", indexers(async (req) => ({ indexer: await addIndexer(String(req.body?.definition || ""), change(req.body)) })));
+  /** POST /api/indexers/import — Adds the ones Prowlarr has. */
+  app.post("/api/indexers/import", indexers(async () => ({ import: await importFromProwlarr() })));
+  app.put("/api/indexers/:id", indexers(async (req) => ({ indexer: await updateIndexer(String(req.params.id), change(req.body)) })));
+  app.post("/api/indexers/:id/test", indexers(async (req) => testIndexer(String(req.params.id))));
+  app.delete("/api/indexers/:id", indexers(async (req) => { removeIndexer(String(req.params.id)); return {}; }));
+
+  const feedKeyOk = (key: unknown): boolean => {
+    const [given, wanted] = [Buffer.from(String(key ?? "")), Buffer.from(config.indexerApiKey)];
+    return wanted.length > 0 && given.length === wanted.length && crypto.timingSafeEqual(given, wanted);
+  };
+
+  /** GET /torznab/api — The built-in indexers as one Torznab feed, for Radarr and Sonarr. Needs INDEXER_API_KEY. */
+  app.get("/torznab/api", async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    res.type("application/xml");
+    if (!feedKeyOk(q.apikey)) return res.status(401).send(errorXml(100, config.indexerApiKey ? "Wrong API key" : "Set INDEXER_API_KEY in SchroDrive to use this"));
+    if (q.t === "caps") return res.send(capsXml());
+    if (!["search", "tvsearch", "movie", "music", "book"].includes(String(q.t))) return res.send(errorXml(202, "No such function"));
+    try {
+      const imdb = q.imdbid ? `tt${String(q.imdbid).replace(/\D/g, "")}` : undefined;
+      const found = await searchBuiltin({
+        text: queryText(q), categories: String(q.cat || "").split(",").map(Number).filter(Boolean),
+        imdbId: imdb, season: Number(q.season) || undefined, episode: Number(q.ep) || undefined,
+      });
+      if (!found.asked && found.problems.length) return res.send(errorXml(900, found.problems.join(". ")));
+      const from = Number(q.offset) || 0;
+      const base = `${req.protocol}://${req.get("host")}/torznab/download?apikey=${encodeURIComponent(String(q.apikey))}&link=`;
+      res.send(feedXml(found.results.slice(from, from + 100), (token) => base + encodeURIComponent(token)));
+    } catch (err: any) {
+      res.send(errorXml(900, err.message));
+    }
+  });
+
+  /** GET /torznab/download — The torrent of a result in that feed, or a redirect to its magnet. */
+  app.get("/torznab/download", async (req, res) => {
+    if (!feedKeyOk(req.query.apikey)) return res.status(401).type("text").send("Wrong API key");
+    const link = String(req.query.link || "");
+    if (!link.startsWith("indexer:")) return res.status(400).type("text").send("Not a link from this feed");
+    try {
+      const got = await resolveIndexerLink(link);
+      if ("magnet" in got) return res.redirect(got.magnet);
+      res.type("application/x-bittorrent").send(got.torrent);
+    } catch (err: any) {
+      console.warn(`[${new Date().toISOString()}][torznab] ${err.message}`);
+      res.status(502).type("text").send("The tracker didn't give the torrent; SchroDrive's log says why");
     }
   });
 
