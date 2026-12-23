@@ -16,6 +16,8 @@ import { cleanupStagingPath, scanDirRecursive, startArrBridge, stopArrBridge } f
 
 const PORT = 18283;
 const BASE_URL = `http://localhost:${PORT}`;
+// Every test file shares one config, so what is changed here is put back at the end
+const { arrBridgePort, mountBase, dbPath, providers } = config;
 
 beforeAll(async () => {
   // Isolate DB from other parallel test suites that share the same bun:sqlite singleton.
@@ -35,6 +37,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await stopArrBridge();
   try { (await import('../../../src/core/db')).closeDb(); } catch {}
+  Object.assign(config, { arrBridgePort, mountBase, dbPath, providers });
 });
 
 describe('*arr bridge qBittorrent-compatible API', () => {

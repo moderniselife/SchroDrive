@@ -5,16 +5,16 @@
  * value (e.g. REPAIR_MAX_ATTEMPTS=abc) falls back to the default instead of
  * becoming NaN.
  *
- * The config-level tests import config *after* setting the env var, which
- * proves the regression: with the old code (raw Number(process.env.X ||
- * default)) a malformed value yields NaN, which these assertions reject.
- * bun test isolates module state per file, so the fresh import reads the
- * env vars set here.
+ * The config-level test loads config in a process of its own with malformed
+ * values set: with the old code (raw Number(process.env.X || default)) they
+ * would be NaN, which it rejects.
  *
  * Run: bun test tests/unit/core-config/configNumbers.test.ts
  */
 
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'child_process';
+import path from 'path';
 import { asNumber } from '../../../src/core/utils';
 
 describe('asNumber', () => {
@@ -39,9 +39,6 @@ describe('asNumber', () => {
 });
 
 describe('numeric config values fall back on malformed env (asNumber regression)', () => {
-  // Set every one of the formerly-raw-Number fields to a malformed value, then
-  // import config fresh. With the old code these would be NaN; with asNumber()
-  // they must be the finite default.
   const malformed: Record<string, string> = {
     PROVIDER_RECONCILIATION_RECENT_INTERVAL_MS: 'abc',
     PROVIDER_RECONCILIATION_FULL_INTERVAL_MS: 'abc',
@@ -64,24 +61,13 @@ describe('numeric config values fall back on malformed env (asNumber regression)
     ['cloudLinksBridgePort', 9121],
   ];
 
-  test('malformed env values fall back to the default instead of NaN', async () => {
-    const saved: Record<string, string | undefined> = {};
-    for (const [k, v] of Object.entries(malformed)) {
-      saved[k] = process.env[k];
-      process.env[k] = v;
-    }
-    try {
-      const { config } = await import('../../../src/core/config');
-      for (const [key, fallback] of defaults) {
-        const value = (config as any)[key];
-        expect(Number.isFinite(value), `${key} should be finite, got ${value}`).toBe(true);
-        expect(value, `${key} should be the default ${fallback}`).toBe(fallback);
-      }
-    } finally {
-      for (const [k, v] of Object.entries(saved)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    }
+  test('malformed env values fall back to the default instead of NaN', () => {
+    // In a process of its own: here the config is already loaded, and other test files change it
+    const code = `import { config } from ${JSON.stringify(path.resolve(__dirname, '../../../src/core/config'))};
+      console.log('RESULT' + JSON.stringify(${JSON.stringify(defaults.map(([k]) => k))}.map((k) => [k, config[k]])));`;
+    const r = spawnSync(process.execPath, ['-e', code], { env: { ...process.env, ...malformed }, encoding: 'utf8' });
+    const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT'));
+    // NaN would come back as null
+    expect(JSON.parse(line?.slice(6) ?? 'null'), r.stderr).toEqual(defaults);
   });
 });

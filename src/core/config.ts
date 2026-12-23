@@ -303,6 +303,12 @@ export const config = {
   localTorrentsApiPort: asNumber(process.env.LOCAL_TORRENTS_API_PORT, 8283),
   localTorrentsPort: asNumber(process.env.LOCAL_TORRENTS_PORT, 51413),
   /** Network interface all torrent traffic must use, e.g. a VPN's tun0 or wg0. Nothing runs without it. */
+  /** A WireGuard .conf or OpenVPN .ovpn file that torrents must go through, or a socks5:// proxy. */
+  localTorrentsVpnConfig: (process.env.LOCAL_TORRENTS_VPN_CONFIG || "").trim(),
+  localTorrentsVpnUsername: process.env.LOCAL_TORRENTS_VPN_USERNAME || "",
+  localTorrentsVpnPassword: process.env.LOCAL_TORRENTS_VPN_PASSWORD || "",
+  localTorrentsVpnDns: splitCsv(process.env.LOCAL_TORRENTS_VPN_DNS),
+  localTorrentsProxy: (process.env.LOCAL_TORRENTS_PROXY || "").trim(),
   localTorrentsInterface: (process.env.LOCAL_TORRENTS_INTERFACE || "").trim(),
   /** Seeding stops at either limit; a negative number means never. */
   localTorrentsRatio: asNumber(process.env.LOCAL_TORRENTS_RATIO, 1),

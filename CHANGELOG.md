@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.18.0] - 2026-12-23
+*Status: local torrents can go through a VPN or proxy, sealed so nothing gets around it*
+
+### Added ✨
+- **VPN and proxy for local torrents** (`engine/src/tunnel/`, `src/services/torrentTunnel.ts`, Local Torrents page, `/api/local-torrents/vpn`): give it a WireGuard or OpenVPN file or a SOCKS5 proxy. The torrent client runs in its own network where that is the only way out, with only the VPN's DNS. It never starts without the VPN that was set, and stops when it drops. Needs `NET_ADMIN` and `/dev/net/tun`. Has a leak check. See README → Local Torrents → VPN or proxy
+
 ### Version [0.17.0] - 2026-12-23
 *Status: SchroDrive searches trackers itself, so Prowlarr and Jackett are optional*
 

@@ -5,6 +5,7 @@ import useSWR from "swr"
 import { toast } from "sonner"
 import { FileUp, Lock, Pause, Play, Plus, Trash2 } from "lucide-react"
 import { DelugeImport } from "@/components/deluge-import"
+import { TorrentVpn } from "@/components/torrent-vpn"
 import { PrivateTrackers, type Tracker } from "@/components/private-trackers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -130,6 +131,7 @@ export default function LocalTorrentsPage() {
     return (
       <div className="space-y-6">
         {header}
+        {!data.ok && <TorrentVpn />}
         <Card>
           <CardContent className="py-10 text-center text-muted-foreground">
             {data.ok ? <>Local torrents are off. Set <code>LOCAL_TORRENTS_ENABLED=true</code> and restart to use them.</> : data.error}
@@ -195,6 +197,7 @@ export default function LocalTorrentsPage() {
         {status?.interface ? <>All torrent traffic goes through {status.interface}.</> : <>No VPN interface is set, so peers can see this server&apos;s address.</>}
       </p>
 
+      <TorrentVpn />
       <PrivateTrackers trackers={trackers} onChange={() => mutate()} />
 
       <Card>

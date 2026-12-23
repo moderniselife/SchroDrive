@@ -4,7 +4,7 @@
 
 /** Settings whose values are credentials. */
 export function isSecretKey(key: string): boolean {
-  return /(TOKEN|_KEY|KEYS|PASS|SECRET|WEBHOOK|_AUTH)/i.test(key) && !/^(PLEX_MOUNT|TOKEN_RESET)/.test(key);
+  return /(TOKEN|_KEY|KEYS|PASS|SECRET|WEBHOOK|_AUTH|_PROXY)/i.test(key) && !/^(PLEX_MOUNT|TOKEN_RESET)/.test(key);
 }
 
 const MASK = "••••";
