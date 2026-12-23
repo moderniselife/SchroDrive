@@ -2,7 +2,7 @@
 //! the tunnel that is then put in it is the only way out: there is no other route to fall back to,
 //! and no other DNS server to ask.
 
-use std::{ffi::CString, fs, net::IpAddr, path::{Path, PathBuf}, process::Command};
+use std::{ffi::CString, fs, net::IpAddr, path::{Path, PathBuf}, process::Command, sync::OnceLock};
 
 use anyhow::{Context, bail};
 
@@ -21,9 +21,22 @@ pub fn ip(args: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The network we were in before sealing, which must never be the one torrents use.
+static LEFT: OnceLock<PathBuf> = OnceLock::new();
+
+fn network() -> anyhow::Result<PathBuf> {
+    fs::read_link("/proc/thread-self/ns/net").context("can't tell which network this is")
+}
+
+/// Whether the calling thread is out of the network it started in. Not knowing is an error.
+pub fn sealed() -> anyhow::Result<bool> {
+    Ok(LEFT.get().context("the network was never sealed")? != &network()?)
+}
+
 /// Moves the calling thread, and every thread it starts from now on, into a new empty network and
 /// its own view of the file system.
 pub fn seal() -> anyhow::Result<()> {
+    let _ = LEFT.set(network()?);
     // SAFETY: plain system calls with constant arguments
     unsafe {
         if libc::unshare(libc::CLONE_NEWNET | libc::CLONE_NEWNS) != 0 {

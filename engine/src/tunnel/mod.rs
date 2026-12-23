@@ -229,8 +229,7 @@ impl Open {
         if !extra.is_empty() {
             bail!("the torrent client's network isn't sealed: it also has {}", extra.join(", "));
         }
-        let inside = std::fs::read_link("/proc/thread-self/ns/net")?;
-        if std::fs::read_link("/proc/1/ns/net").is_ok_and(|n| n == inside) {
+        if !seal::sealed()? {
             bail!("the torrent client's network isn't sealed");
         }
         Ok(())
