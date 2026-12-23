@@ -143,9 +143,8 @@ Endpoint = ${o.endpoint ?? 'vpn.provider.test:51820'}
     start(WORLD, 'wireguard-go', ['-f', 'wg0'], { LOG_LEVEL: 'error' });
     if (!has('wireguard-go')) world('ip link add wg0 type wireguard');
     await until(() => { try { return world('ip link show wg0'); } catch { return null; } });
-    const conf = path.join(root, 'server.conf');
-    fs.writeFileSync(conf, `[Interface]\nPrivateKey = ${server.k}\nListenPort = 51820\n[Peer]\nPublicKey = ${client.pub}\nAllowedIPs = 10.77.0.2/32, fd77::2/128\n`);
-    world(`wg setconf wg0 ${conf}`);
+    // Not from a file: newer Ubuntus only let wg read the ones in /etc/wireguard
+    sh(`ip netns exec ${WORLD} wg setconf wg0 /dev/stdin`, `[Interface]\nPrivateKey = ${server.k}\nListenPort = 51820\n[Peer]\nPublicKey = ${client.pub}\nAllowedIPs = 10.77.0.2/32, fd77::2/128\n`);
     world('ip addr add 10.77.0.1/24 dev wg0');
     world('ip link set wg0 up');
 

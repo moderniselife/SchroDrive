@@ -50,7 +50,10 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq wireguard-tools openvpn tcpdump
           sudo env "PATH=$PATH" bun test tests/e2e/local-torrents/vpn.test.ts 2>&1 | tee vpn.log
-          grep -qE '^ *9 pass' vpn.log
+          if ! grep -qE '^ *9 pass' vpn.log; then
+            sudo dmesg | grep -i 'apparmor="DENIED"' | tail -20
+            exit 1
+          fi
 
       - name: Report impacted dependents
         run: bun run impact:changed
