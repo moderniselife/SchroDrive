@@ -1101,13 +1101,13 @@ SchröDrive has its own torrent client, for what debrid can't do. Off by default
 - **Private torrents stay private.** A `.torrent` file marked private is only ever downloaded locally, never sent to a debrid service, and finds peers only through its own tracker.
 - **Seeding rules.** Stop at a ratio or a time, whichever comes first, with separate rules for private torrents. Totals survive restarts.
 - **Private tracker requirements, kept for you.** Say what each tracker asks for and every torrent is seeded until it is met, even when Radarr or Sonarr removes it earlier. See below.
-- **VPN lock.** With `LOCAL_TORRENTS_INTERFACE` set, all peer and tracker traffic uses that interface, and nothing runs while it is down.
+- **Through your VPN, and nothing else.** Give it a WireGuard or OpenVPN file (Mullvad, Windscribe, Proton…) or a SOCKS5 proxy. The torrent client gets a network of its own where the VPN is the only way out, for DNS too. See below.
 - **Works with everything already set up.** Radarr, Sonarr and Tachyon keep talking to SchröDrive as before. Finished files are in `MOUNT_BASE/local/library`, which the organizer also reads.
 
 ```env
 LOCAL_TORRENTS_ENABLED=true
 LOCAL_TORRENTS_DIR=/downloads        # a real disk with room, mounted at the same path in Radarr/Sonarr
-LOCAL_TORRENTS_INTERFACE=wg0         # optional: your VPN's interface
+LOCAL_TORRENTS_VPN_CONFIG=/config/mullvad.conf  # optional: your VPN's file
 ```
 
 Manage them under **Local Torrents** in the web GUI, or through the API:
@@ -1121,6 +1121,8 @@ Manage them under **Local Torrents** in the web GUI, or through the API:
 | `PUT` | `/api/local-torrents/:hash/rule` | Its own seeding rule: `{ "ratio": 2, "minutes": null }`; `{}` goes back to the server's |
 | `PUT` | `/api/local-torrents/trackers/:host` | What a private tracker asks for: `{ "name", "ratio", "minutes", "both", "keep_ratio", "site_up", "site_down" }` |
 | `PUT` | `/api/local-torrents/limits` | Speed limits until the next restart: `{ "down_kbps", "up_kbps" }` |
+| `GET`, `PUT`, `DELETE` | `/api/local-torrents/vpn` | How the VPN is doing; set `{ "config", "username", "password", "dns" }` or `{ "proxy" }`; stop using it |
+| `POST` | `/api/local-torrents/vpn/check` | The address torrents are seen with, and yours |
 | `DELETE` | `/api/local-torrents/:hash?files=true` | Remove it; finished files stay without `files=true` |
 
 | Variable | Default | Description |
@@ -1132,7 +1134,11 @@ Manage them under **Local Torrents** in the web GUI, or through the API:
 | `LOCAL_TORRENTS_SEED_MINUTES` | `1440` | Stop seeding after this long. Negative = never |
 | `LOCAL_TORRENTS_PRIVATE_RATIO` | `-1` | The same, for private torrents |
 | `LOCAL_TORRENTS_PRIVATE_SEED_MINUTES` | `-1` | The same, for private torrents |
-| `LOCAL_TORRENTS_INTERFACE` | — | Network interface all torrent traffic must use |
+| `LOCAL_TORRENTS_VPN_CONFIG` | — | Path in the container of a WireGuard `.conf` or OpenVPN `.ovpn` file that torrents must go through |
+| `LOCAL_TORRENTS_VPN_USERNAME`, `LOCAL_TORRENTS_VPN_PASSWORD` | — | OpenVPN's login, when the provider uses one |
+| `LOCAL_TORRENTS_VPN_DNS` | — | DNS servers for the VPN, if its file names none |
+| `LOCAL_TORRENTS_PROXY` | — | A proxy instead of a VPN: `socks5://user:password@host:port` |
+| `LOCAL_TORRENTS_INTERFACE` | — | For a VPN you run yourself on the machine: the interface torrent traffic must use. DNS is not covered; prefer `LOCAL_TORRENTS_VPN_CONFIG` |
 | `LOCAL_TORRENTS_PORT` | `51413` | Port peers connect to (TCP). Forward it for better speeds |
 | `LOCAL_TORRENTS_UPNP` | `false` | Ask the router to forward that port. Ignored with an interface set |
 | `LOCAL_TORRENTS_DHT` | `true` | Find peers for public torrents without a tracker |
@@ -1153,6 +1159,28 @@ A torrent Radarr or Sonarr removes before its requirement is met disappears for 
 
 Seeding time only counts while SchröDrive runs, and a ratio also needs people who want the file, so a time requirement is the one that is sure to be met.
 
+### VPN or proxy
+
+1. Give the container what a VPN needs, and recreate it:
+   ```yaml
+   cap_add: [SYS_ADMIN, NET_ADMIN]
+   devices: ["/dev/fuse:/dev/fuse:rwm", "/dev/net/tun:/dev/net/tun"]
+   ```
+2. Get a WireGuard file from your provider (Mullvad: *WireGuard configuration*; Windscribe: *Config generator*), or an OpenVPN one.
+3. Paste it under **Local Torrents → VPN or proxy**, or point `LOCAL_TORRENTS_VPN_CONFIG` at it. Then press **Check for leaks**.
+
+How it keeps everything inside:
+
+- The torrent client runs in a separate network with one connection in it, the VPN. There is no other route, so when the VPN drops, traffic has nowhere to go. It isn't a firewall rule that can be missing.
+- Names are looked up only by the DNS server in the VPN file. A file without one is refused.
+- Without a working VPN the client doesn't start. That includes a damaged or missing file.
+- Only torrents use the VPN. Debrid, your drives, the indexers and everything else on the machine stay as they are, and the machine's own routes and DNS aren't touched.
+- `PostUp`, `up` and other options that run commands are never run.
+
+The VPN server's own name is looked up on your normal connection, once, before there is a VPN. Tachyon and the indexers fetch `.torrent` files from private trackers on your normal connection too, so a tracker sees both addresses; check that its rules allow a VPN.
+
+A **SOCKS5 proxy** is sealed the same way, but proxies carry no UDP: DHT and UDP trackers don't work, nobody can connect to you, and what you send isn't encrypted on the way to the proxy. A VPN is better.
+
 ### Moving over from Deluge
 
 Everything Deluge has finished can be seeded by SchröDrive from the files where they are now: nothing is downloaded again, and upload totals, seeding time, labels, renames, trackers and paused torrents come along.
@@ -1168,7 +1196,6 @@ SchröDrive checks every file before seeding it, so a big collection takes a whi
 
 - Private trackers often accept only clients on their list. This one honestly calls itself `SchroDrive`, so ask your tracker before using it there.
 - Connections to peers aren't encrypted (no MSE/PE), so peers that insist on it are skipped.
-- The VPN lock covers torrent traffic, not the system's DNS lookups of tracker names. Use your VPN's DNS if that matters.
 - With Radarr or Sonarr in containers, `LOCAL_TORRENTS_DIR` must be mounted at the same path in both.
 
 ---

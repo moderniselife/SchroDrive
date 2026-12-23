@@ -22,5 +22,16 @@ jobs:
           out=$(docker run --rm --entrypoint /usr/local/bin/schrodrive-torrents schrodrive:check 2>&1 || true)
           echo "$out"
           echo "$out" | grep -q "TORRENTS_DIR is not set"
+      - name: Check a VPN can be set up in it
+        run: |
+          key=$(head -c 32 /dev/urandom | base64)
+          conf="[Interface]\nPrivateKey = $key\nAddress = 10.9.9.2/32\nDNS = 10.9.9.1\n[Peer]\nPublicKey = $key\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:9\n"
+          out=$(echo "{\"config\":\"$conf\"}" | docker run --rm -i --network host --cap-add SYS_ADMIN --cap-add NET_ADMIN --device /dev/net/tun \
+            --security-opt apparmor:unconfined --security-opt no-new-privileges -e TORRENTS_DIR=/tmp/t -e TORRENTS_STATE_DIR=/tmp/t/s -e TORRENTS_API_TOKEN=t -e TORRENTS_TUNNEL=true \
+            --entrypoint /usr/local/bin/schrodrive-torrents schrodrive:check 2>&1 || true)
+          echo "$out"
+          # Everything worked up to a server that isn't there
+          echo "$out" | grep -q "didn't answer"
+          docker run --rm --entrypoint openvpn schrodrive:check --version | head -1
       - name: Build the engine for arm64
         run: docker buildx build --platform linux/arm64 --target engine .

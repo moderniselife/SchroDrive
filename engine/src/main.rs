@@ -5,8 +5,9 @@
 mod api;
 mod manager;
 mod rules;
+mod tunnel;
 
-use std::{future::IntoFuture, net::SocketAddr, num::NonZeroU32, path::PathBuf, time::Duration};
+use std::{future::IntoFuture, io::Read, net::SocketAddr, num::NonZeroU32, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
 use rules::SeedRule;
@@ -26,6 +27,8 @@ pub struct Config {
     pub up: Option<NonZeroU32>,
     pub dht: bool,
     pub upnp: bool,
+    /// The VPN or proxy everything goes through, once it is open.
+    pub tunnel: Option<Arc<tunnel::Open>>,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -66,6 +69,7 @@ impl Config {
             up: rate(num("TORRENTS_UP_KBPS")?),
             dht: flag("TORRENTS_DHT", true),
             upnp: flag("TORRENTS_UPNP", false),
+            tunnel: None,
         })
     }
 }
@@ -80,8 +84,30 @@ fn interface_index(name: &str) -> Option<u32> {
     (flags & 1 == 1).then(|| read("ifindex")?.trim().parse().ok())?
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// The VPN or proxy settings, on standard input so that keys are in no list of processes.
+fn tunnel_settings() -> anyhow::Result<tunnel::config::Tunnel> {
+    let mut text = String::new();
+    std::io::stdin().take(1 << 20).read_to_string(&mut text)?;
+    serde_json::from_str::<tunnel::config::Settings>(&text).context("can't read the VPN settings")?.parse()
+}
+
+// Not #[tokio::main]: the tunnel has to be open before there is a second thread.
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        // From here on OpenVPN's own arguments follow
+        ["openvpn-up", file, ..] => return tunnel::openvpn::up_hook(file),
+        ["check-tunnel"] => {
+            let kind = match tunnel_settings()? {
+                tunnel::config::Tunnel::WireGuard(_) => "wireguard",
+                tunnel::config::Tunnel::OpenVpn(_) => "openvpn",
+                tunnel::config::Tunnel::Proxy(_) => "proxy",
+            };
+            println!("{kind}");
+            return Ok(());
+        }
+        _ => {}
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("TORRENTS_LOG")
@@ -90,7 +116,23 @@ async fn main() -> anyhow::Result<()> {
         .with_ansi(false)
         .without_time()
         .init();
-    let cfg = Config::from_env()?;
+    let mut cfg = Config::from_env()?;
+    // Taken before the tunnel: SchroDrive is in the normal network, and a socket stays in its own.
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.set_reuseaddr(true)?;
+    socket.bind(cfg.api).with_context(|| format!("can't listen on {}", cfg.api))?;
+    if flag("TORRENTS_TUNNEL", false) {
+        if cfg.interface.is_some() {
+            bail!("set a VPN or LOCAL_TORRENTS_INTERFACE, not both");
+        }
+        std::fs::create_dir_all(&cfg.state)?;
+        // Any failure ends us here, before a torrent has been looked at
+        cfg.tunnel = Some(Arc::new(tunnel::open(tunnel_settings()?, &cfg.state)?));
+    }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, socket))
+}
+
+async fn run(cfg: Config, socket: tokio::net::TcpSocket) -> anyhow::Result<()> {
     let interface = cfg.interface.clone();
     let index = match interface.as_deref() {
         Some(name) => match interface_index(name) {
@@ -99,14 +141,18 @@ async fn main() -> anyhow::Result<()> {
         },
         None => None,
     };
+    let tunnel = cfg.tunnel.clone();
     let (api, token) = (cfg.api, cfg.token.clone());
-    // Taken before anything touches the disk, so a second copy can't damage the first one's state.
-    let listener = tokio::net::TcpListener::bind(api).await.with_context(|| format!("can't listen on {api}"))?;
+    // Before anything touches the disk, so a second copy can't damage the first one's state
+    let listener = socket.listen(1024).with_context(|| format!("can't listen on {api}"))?;
     let manager = manager::Manager::start(cfg).await?;
-    tracing::info!("ready on {api}{}", interface.as_deref().map(|i| format!(", torrents only through {i}")).unwrap_or_default());
+    tracing::info!("ready on {api}{}", interface.as_deref().or(tunnel.as_ref().map(|t| t.kind)).map(|i| format!(", torrents only through {i}")).unwrap_or_default());
 
     let server = axum::serve(listener, api::router(manager.clone(), token)).into_future();
     let vpn_lost = async {
+        if let Some(t) = &tunnel {
+            return t.lost().await;
+        }
         let Some(name) = interface.as_deref() else {
             return std::future::pending().await;
         };
@@ -115,6 +161,7 @@ async fn main() -> anyhow::Result<()> {
         while interface_index(name) == index {
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
+        "the torrent network interface went away".into()
     };
     // If SchroDrive dies without stopping us, its next copy needs our port and our files.
     let parent = std::os::unix::process::parent_id();
@@ -126,7 +173,7 @@ async fn main() -> anyhow::Result<()> {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let code = tokio::select! {
         r = server => { r?; 1 }
-        _ = vpn_lost => { tracing::warn!("the torrent network interface went away, stopping"); 3 }
+        why = vpn_lost => { tracing::warn!("{why}, so torrents have stopped"); 3 }
         _ = orphaned => 0,
         _ = term.recv() => 0,
         _ = tokio::signal::ctrl_c() => 0,

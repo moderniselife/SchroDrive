@@ -45,5 +45,12 @@ jobs:
       - name: Run test suite
         run: bun run test
 
+      # Needs root for networks of its own, so the run above skipped it
+      - name: VPN leak tests
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq wireguard-tools openvpn tcpdump
+          sudo env "PATH=$PATH" bun test tests/e2e/local-torrents/vpn.test.ts 2>&1 | tee vpn.log
+          grep -qE '^ *9 pass' vpn.log
+
       - name: Report impacted dependents
         run: bun run impact:changed

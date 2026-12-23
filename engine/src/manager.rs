@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, bail};
 use bytes::Bytes;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions, Magnet, ManagedTorrent, Session,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, DhtSessionConfig, ListenerOptions, Magnet, ManagedTorrent, Session,
     SessionOptions, SessionPersistenceConfig, TorrentStatsState, api::TorrentIdOrHash,
     dht::{DhtPersistenceConfig, Id20}, limits::LimitsConfig, torrent_from_bytes,
 };
@@ -316,8 +316,12 @@ impl Manager {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
             Err(e) => return Err(e).context("can't read trackers.json"),
         };
+        let tunnel = cfg.tunnel.clone();
+        let proxied = tunnel.as_ref().is_some_and(|t| t.proxy.is_some());
+        let ipv4_only = ipv4_only || tunnel.as_ref().is_some_and(|t| !t.ipv6);
         let session = Session::new_with_opts(cfg.dir.join("data"), SessionOptions {
-            dht: cfg.dht.then(|| DhtSessionConfig {
+            // A proxy carries no UDP. In the sealed network it would only fail, so it isn't tried
+            dht: (cfg.dht && !proxied).then(|| DhtSessionConfig {
                 persistence: Some(DhtPersistenceConfig { config_filename: Some(cfg.state.join("dht.json")), ..Default::default() }),
                 ..Default::default()
             }),
@@ -330,9 +334,10 @@ impl Manager {
             listen: Some(ListenerOptions {
                 listen_addr: (std::net::Ipv6Addr::UNSPECIFIED, cfg.peer_port).into(),
                 ipv4_only,
-                enable_upnp_port_forwarding: cfg.upnp && cfg.interface.is_none(),
+                enable_upnp_port_forwarding: cfg.upnp && cfg.interface.is_none() && tunnel.is_none(),
                 ..Default::default()
             }),
+            connect: tunnel.as_ref().and_then(|t| t.proxy.clone()).map(|p| ConnectionOptions { proxy_url: Some(p), enable_tcp: false, ..Default::default() }),
             ratelimits: LimitsConfig { upload_bps: cfg.up, download_bps: cfg.down },
             disable_local_service_discovery: true,
             ipv4_only,
@@ -838,11 +843,16 @@ impl Manager {
         }
     }
 
+    pub async fn check_tunnel(&self) -> anyhow::Result<serde_json::Value> {
+        self.cfg.tunnel.as_ref().context("no VPN or proxy is set")?.check().await
+    }
+
     pub fn status(&self) -> serde_json::Value {
         let l = self.limits();
         serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
             "interface": self.cfg.interface,
+            "tunnel": self.cfg.tunnel.as_ref().map(|t| t.status()),
             "peer_port": self.session.announce_port(),
             "free_bytes": free_space(&self.cfg.dir),
             "min_free_bytes": self.cfg.min_free,

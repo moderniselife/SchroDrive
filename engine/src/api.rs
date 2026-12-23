@@ -44,6 +44,7 @@ pub fn router(m: Arc<Manager>, token: String) -> Router {
         .route("/trackers", get(|State(m): M| async move { Json::<Vec<TrackerView>>(m.trackers().await) }))
         .route("/trackers/{host}", put(tracker))
         .route("/limits", put(limits))
+        .route("/tunnel/check", post(|State(m): M| async move { Res::Ok(Json(m.check_tunnel().await?)) }))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let ok = req.headers().get("authorization").is_some_and(|v| v.as_bytes() == token.as_bytes());

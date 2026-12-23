@@ -26,7 +26,8 @@ import { runDoctor, formatDoctor } from "./services/doctor";
 import { checkUpdateSafety } from "./services/updateGuard";
 import express from "express";
 import { delugeImportStatus, importDeluge, startDelugeImport } from "./services/delugeImport";
-import { LocalTorrentsError, addLocal, listLocal, listTrackers, localStatus, localTorrentsOn, pauseLocal, removeLocal, resumeLocal, setLocalLimits, setLocalRule, setTracker, type TrackerRules } from "./services/localTorrents";
+import { LocalTorrentsError, addLocal, listLocal, listTrackers, localStatus, localTorrentsOn, pauseLocal, removeLocal, resumeLocal, setLocalLimits, setLocalRule, setTracker, type TrackerRules, checkTunnel, restartWithTunnel, tunnelStatus } from "./services/localTorrents";
+import { forgetTunnel, homeAddress, saveTunnel, TunnelError } from "./services/torrentTunnel";
 import cors from "cors";
 import fs from "fs";
 import path from "path";
@@ -1112,6 +1113,12 @@ export function startServer() {
     }
   };
 
+  const vpnSetting = (work: () => unknown): void => {
+    try { work(); } catch (err: any) {
+      throw new LocalTorrentsError(err.message, err instanceof TunnelError ? 400 : 500);
+    }
+  };
+
   /** GET /api/local-torrents — Every local torrent, and the client's status. `enabled: false` when it is off. */
   app.get("/api/local-torrents", local(async () => {
     if (!localTorrentsOn()) return { enabled: false, torrents: [], trackers: [] };
@@ -1161,6 +1168,27 @@ export function startServer() {
 
   /** PUT /api/local-torrents/trackers/:host — What a private tracker asks for: `{ name, ratio, minutes, both, keep_ratio, site_up?, site_down? }`. */
   app.put("/api/local-torrents/trackers/:host", local(async (req) => ({ trackers: await setTracker(String(req.params.host), rulesFrom(req.body)) })));
+
+  /** GET /api/local-torrents/vpn — The VPN or proxy torrents go through, and whether it works. Never the keys. */
+  app.get("/api/local-torrents/vpn", local(async () => ({ enabled: localTorrentsOn(), vpn: await tunnelStatus() })));
+  /**
+   * PUT /api/local-torrents/vpn — Sets it: `{ config, username?, password?, dns? }` with the text of a WireGuard or
+   * OpenVPN file, or `{ proxy }`. Torrents stop, and start again once it is connected.
+   */
+  app.put("/api/local-torrents/vpn", local(async (req) => {
+    vpnSetting(() => saveTunnel(req.body || {}));
+    return { vpn: localTorrentsOn() ? await restartWithTunnel() : await tunnelStatus() };
+  }));
+  /** DELETE /api/local-torrents/vpn — Torrents use the normal connection again. */
+  app.delete("/api/local-torrents/vpn", local(async () => {
+    vpnSetting(forgetTunnel);
+    return { vpn: localTorrentsOn() ? await restartWithTunnel() : await tunnelStatus() };
+  }));
+  /** POST /api/local-torrents/vpn/check — Looks from inside and outside, and says whether they differ. */
+  app.post("/api/local-torrents/vpn/check", local(async () => {
+    const [inside, outside] = await Promise.all([checkTunnel(), homeAddress()]);
+    return { hidden: inside.address !== outside.address && !inside.dns_seen_as.includes(outside.address ?? ""), inside, outside };
+  }));
 
   app.post("/api/local-torrents/:hash/pause", local(async (req) => { await pauseLocal(String(req.params.hash)); return {}; }));
   app.post("/api/local-torrents/:hash/resume", local(async (req) => { await resumeLocal(String(req.params.hash)); return {}; }));

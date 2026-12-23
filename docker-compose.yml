@@ -31,8 +31,11 @@ services:
       - /config:/config:rw
     devices:
       - /dev/fuse:/dev/fuse:rwm
+      # - /dev/net/tun:/dev/net/tun
     cap_add:
       - SYS_ADMIN
+      # For a VPN on local torrents, with the /dev/net/tun line above:
+      # - NET_ADMIN
     security_opt:
       - apparmor:unconfined
       - no-new-privileges
