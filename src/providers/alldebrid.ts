@@ -401,7 +401,17 @@ export class AllDebridProvider implements DebridProvider {
       const id = String(firstMagnet?.id || '');
 
       if (!id) {
-        throw new Error('AllDebrid upload returned no magnet ID');
+        const responseBody = uploadRes?.data;
+        const providerError = responseBody?.error?.message || responseBody?.error?.code || '';
+        const itemError = firstMagnet?.error?.message || firstMagnet?.error?.code || '';
+        const dataKeys = uploadData && typeof uploadData === 'object'
+          ? Object.keys(uploadData).slice(0, 12).join(',')
+          : '';
+        throw new Error(
+          `AllDebrid upload returned no magnet ID (status=${responseBody?.status || 'unknown'} ` +
+          `error=${providerError || 'none'} itemError=${itemError || 'none'} magnets=${magnetEntries.length} ` +
+          `dataKeys=${dataKeys || 'none'})`,
+        );
       }
 
       return { id };

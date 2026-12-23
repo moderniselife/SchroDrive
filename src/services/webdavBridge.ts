@@ -2100,6 +2100,11 @@ export class WebDAVBridge {
     let transient = false;
 
     try {
+      // AllDebrid's unlock endpoint creates a provider CDN link. Never retry
+      // that operation automatically: a failed unlock must not create several
+      // links for one client read and can otherwise trigger account suspension.
+      // Other providers retain the existing bounded retry policy.
+      const maxRetries = this.provider === "alldebrid" ? 0 : 2;
       const url = await retryWithBackoff(
         async () => {
           // Use provider registry for provider-agnostic resolution
@@ -2118,8 +2123,8 @@ export class WebDAVBridge {
             return resolveTBDownloadUrl(dir.id, file.id);
           }
         },
-        2,    // 3 total attempts (initial + 2 retries)
-        1000, // 1s → 2s → 4s backoff
+        maxRetries,
+        1000, // bounded backoff for providers that support retries
         label,
       );
 
