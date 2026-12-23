@@ -5,6 +5,8 @@ import { WebDAVBridge } from '../../../src/services/webdavBridge';
 describe('AllDebrid link resolution', () => {
   test('does not retry a failed unlock for one client read', async () => {
     let calls = 0;
+    // The registry is shared by every test file in this run: put the real provider back afterwards.
+    const real = registry.get('alldebrid');
     registry.register({
       id: 'alldebrid',
       displayName: 'Fixture AllDebrid',
@@ -39,6 +41,7 @@ describe('AllDebrid link resolution', () => {
       await response.body?.cancel();
     } finally {
       await bridge.stop();
+      if (real) registry.register(real);
     }
   });
 });
