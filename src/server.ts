@@ -32,6 +32,7 @@ import cors from "cors";
 import fs from "fs";
 import path from "path";
 import { config, providersSet } from "./core/config";
+import { fromDebrid, fromLocal, recent, type ProgressItem } from "./services/progressFeed";
 import crypto from "crypto";
 import { searchIndexer, searchIndexers, searchScrapers, searchProblems, pickBestResult, getMagnet, getProviderName, isIndexerConfigured, isAnyScraperConfigured } from "./indexers/index";
 import { addIndexer, availableIndexers, importFromProwlarr, listIndexers, refreshDefinitions, removeIndexer, searchBuiltin, testIndexer, updateIndexer, IndexerError } from "./indexers/builtin";
@@ -508,6 +509,38 @@ export function startServer() {
       });
 
       res.json({ ok: true, torrents: allTorrents });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err.message, torrents: [] });
+    }
+  });
+
+  /**
+   * GET /api/progress — What is downloading now and what finished recently, with percentage,
+   * speed and time left, for media servers that show progress. Off (404, as before) unless
+   * PROGRESS_API_ENABLED=true. Answers are kept for 10 seconds so a busy page can't hammer the
+   * providers.
+   */
+  let progressCache: { at: number; body: unknown } | null = null;
+  app.get("/api/progress", async (_req, res) => {
+    if (!config.progressApiEnabled) return res.status(404).json({ ok: false });
+    try {
+      if (!progressCache || Date.now() - progressCache.at > 10_000) {
+        const items: ProgressItem[] = [];
+        await Promise.all(registry.enabled().map(async (provider) => {
+          try {
+            for (const t of await provider.listTorrents()) items.push(fromDebrid(provider, t));
+          } catch (err: any) {
+            console.error(`[api/progress] ${provider.id} error:`, err.message);
+          }
+        }));
+        if (localTorrentsOn()) {
+          try { for (const t of await listLocal()) items.push(fromLocal(t)); } catch (err: any) {
+            console.error("[api/progress] local torrents error:", err.message);
+          }
+        }
+        progressCache = { at: Date.now(), body: { ok: true, torrents: recent(items, 3) } };
+      }
+      res.json(progressCache.body);
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err.message, torrents: [] });
     }

@@ -1127,6 +1127,7 @@ Manage them under **Local Torrents** in the web GUI, or through the API:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `PROGRESS_API_ENABLED` | `false` | Turn on `GET /api/progress`: what is downloading (percentage, speed, time left, state) and what finished in the last 3 days, from every provider and the local client. Media servers such as Tachyon show it as a progress bar next to each request. Answers are cached for 10 seconds |
 | `LOCAL_TORRENTS_ENABLED` | `false` | Turn the torrent client on |
 | `LOCAL_TORRENTS_DIR` | `MOUNT_BASE/local` | Where files go. `data/` is what is seeded, `library/` the finished files (hard links, so no extra space) |
 | `LOCAL_FALLBACK_MINUTES` | `60` | How long a torrent may sit on debrid without progress before it is downloaded locally. `0` = never |

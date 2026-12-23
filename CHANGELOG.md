@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.19.0] - 2026-12-23
+*Status: media servers can show download progress*
+
+### Added ✨
+- **Progress feed** (`src/services/progressFeed.ts`, `GET /api/progress`, off unless `PROGRESS_API_ENABLED=true`): every torrent on your providers and in the local client, as a name, a state (`queued`, `downloading`, `finished`, `failed`, `paused`), a percentage, a speed and the time left. Unfinished ones, and the ones that finished in the last 3 days. Nothing changes until the option is on
+
 ### Version [0.18.0] - 2026-12-23
 *Status: local torrents can go through a VPN or proxy, sealed so nothing gets around it*
 

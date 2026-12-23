@@ -293,6 +293,8 @@ export const config = {
   // Optional staging path visible to Radarr/Sonarr. The default preserves the
   // historical path under MOUNT_BASE.
   arrDownloadsPath: process.env.ARR_DOWNLOADS_PATH || "",
+  // --- Progress feed for media servers (GET /api/progress) ---
+  progressApiEnabled: String(process.env.PROGRESS_API_ENABLED ?? "false").toLowerCase() === "true",
   // --- Local torrents (SchroDrive's own torrent client, for what debrid can't get) ---
   localTorrentsEnabled: String(process.env.LOCAL_TORRENTS_ENABLED ?? "false").toLowerCase() === "true",
   localTorrentsBin: process.env.LOCAL_TORRENTS_BIN || "/usr/local/bin/schrodrive-torrents",
