@@ -1187,6 +1187,8 @@ export function startServer() {
   /** POST /api/local-torrents/vpn/check — Looks from inside and outside, and says whether they differ. */
   app.post("/api/local-torrents/vpn/check", local(async () => {
     const [inside, outside] = await Promise.all([checkTunnel(), homeAddress()]);
+    // Without both there is nothing to compare, and that must not look like good news
+    if (!outside.address) throw new LocalTorrentsError(`Torrents are seen as ${inside.address}, but your normal address couldn't be found to compare it with. Try again`, 502);
     return { hidden: inside.address !== outside.address && !inside.dns_seen_as.includes(outside.address ?? ""), inside, outside };
   }));
 
