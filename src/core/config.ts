@@ -208,6 +208,8 @@ export const config = {
   torboxStuckHours: asNumber(process.env.TORBOX_STUCK_HOURS, 0),
   /** The same for one that never got a byte: it holds one of TorBox's few slots. 0 = the same limit. */
   torboxStuckEmptyHours: asNumber(process.env.TORBOX_STUCK_EMPTY_HOURS, 0),
+  /** Ask public trackers how many people really seed a search result (POST /api/seeders). */
+  checkSeeders: asBool(process.env.CHECK_SEEDERS),
   /** Remove downloads that get nowhere from every debrid service. Turns TorBox's queue manager on too. */
   debridBouncer: asBool(process.env.DEBRID_BOUNCER),
   /** Minutes without a seeder or a byte before one is removed. */

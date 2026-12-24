@@ -37,6 +37,7 @@ import crypto from "crypto";
 import { searchIndexer, searchIndexers, searchScrapers, searchProblems, pickBestResult, getMagnet, getProviderName, isIndexerConfigured, isAnyScraperConfigured } from "./indexers/index";
 import { addIndexer, availableIndexers, importFromProwlarr, listIndexers, refreshDefinitions, removeIndexer, searchBuiltin, testIndexer, updateIndexer, IndexerError } from "./indexers/builtin";
 import { resolveIndexerLink, withoutKey } from "./indexers/download";
+import { MAX_LINKS, realSeeders, seederCheckOn } from "./services/seeders";
 import { capsXml, errorXml, feedXml, queryText } from "./indexers/torznab";
 import { registry, type DebridProvider, type TorrentInfo, type DownloadInfo } from "./providers";
 import { startOverseerrPoller } from "./services/overseerr";
@@ -174,7 +175,7 @@ export function startServer() {
     res.json({
       ok: true,
       // What a media server can ask of this version, beyond what every version does
-      features: ["add-fallback"],
+      features: ["add-fallback", ...(seederCheckOn() ? ["seeders"] : [])],
       isDocker: isRunningInDocker(),
       services: {
         webhook: config.runWebhook,
@@ -1018,6 +1019,24 @@ export function startServer() {
     } catch (err: any) {
       console.error(`[${new Date().toISOString()}][api/search] error`, err.message);
       res.status(500).json({ ok: false, error: err.message, results: [] });
+    }
+  });
+
+  /**
+   * POST /api/seeders — How many people really seed search results, asked of public trackers.
+   * `{ links: [...] }`: the `magnetUrl` or `downloadUrl` of up to 40 results. Answers with
+   * `seeders` in the same order, `null` where it isn't known. 404 unless CHECK_SEEDERS=true.
+   */
+  app.post("/api/seeders", async (req, res) => {
+    if (!seederCheckOn()) return res.status(404).json({ ok: false });
+    const links = req.body?.links;
+    if (!Array.isArray(links) || links.length > MAX_LINKS || links.some((l) => typeof l !== "string" || l.length > 20_000)) {
+      return res.status(400).json({ ok: false, error: `links must be a list of at most ${MAX_LINKS}` });
+    }
+    try {
+      res.json({ ok: true, seeders: await realSeeders(links) });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err.message });
     }
   });
 
