@@ -188,7 +188,12 @@ function torboxDetail(err: any): string {
 }
 
 /** Every slot is taken: TorBox's words for it, or its error code. */
-const NO_SLOT = /active.?limit|limit reached|too many active|slot|concurrent/i;
+const NO_SLOT = /active.{0,20}limit|limit reached|too many active|slot|concurrent/i;
+
+export const noSlot = (err: any): boolean => NO_SLOT.test(`${err?.response?.data?.error || ''} ${torboxDetail(err)}`);
+
+/** Torrents that run at once on each plan (free, Essential, Pro, Standard), as TorBox numbers them. */
+const PLAN_SLOTS: Record<number, number> = { 0: 1, 1: 3, 2: 10, 3: 5 };
 
 /**
  * The running torrent that gives up its slot for one that should go first: nobody seeds it, and
@@ -296,6 +301,45 @@ export class TorBoxProvider implements DebridProvider {
     }
   }
 
+  /** Everything the queue manager decides on. Throws when any of it can't be read. */
+  async queueState(): Promise<{ all: any[]; queue: any[]; slots: number }> {
+    const get = async (path: string) => {
+      await rateLimiter.throttle(PROVIDER_NAME);
+      const res = await axiosIPv4.get(`${getBaseUrl()}/v1/api/${path}`, { headers: torboxHeaders(), timeout: 30000 });
+      if (res.data?.success === false) throw new Error(torboxDetail({ response: res }));
+      return res.data?.data;
+    };
+    const user = await get('user/me');
+    const queue = await get('queued/getqueued?type=torrent&bypass_cache=true');
+    const all: any[] = [];
+    for (let offset = 0; offset < 100000; offset += 1000) {
+      const page = await get(`torrents/mylist?bypass_cache=true&limit=1000&offset=${offset}`);
+      if (!Array.isArray(page)) throw new Error('TorBox sent no list of torrents');
+      all.push(...page);
+      if (page.length < 1000) break;
+    }
+    return { all, queue: Array.isArray(queue) ? queue : [], slots: (PLAN_SLOTS[user?.plan] ?? 1) + (Number(user?.additional_concurrent_slots) || 0) };
+  }
+
+  private async controlQueued(id: number | string, operation: 'start' | 'delete'): Promise<void> {
+    await rateLimiter.throttle(PROVIDER_NAME);
+    const res = await axiosIPv4.post(`${getBaseUrl()}/v1/api/queued/controlqueued`, { queued_id: Number(id), operation }, { headers: torboxHeaders(), timeout: 30000 });
+    if (res.data?.success === false) throw new Error(torboxDetail({ response: res }));
+  }
+
+  startWaiting(id: number): Promise<void> { return this.controlQueued(id, 'start'); }
+  dropWaiting(id: number): Promise<void> { return this.controlQueued(id, 'delete'); }
+
+  /** Takes a torrent out of its slot and puts it at the end of the queue. */
+  async requeue(t: { id: number; hash: string; name: string }): Promise<void> {
+    await this.deleteTorrent(String(t.id));
+    await rateLimiter.throttle(PROVIDER_NAME);
+    const form = new FormData();
+    form.append('magnet', magnetFromHash(t.hash, t.name));
+    form.append('as_queued', 'true');
+    await axiosIPv4.post(`${getBaseUrl()}/v1/api/torrents/createtorrent`, form, { headers: { Authorization: `Bearer ${config.torboxApiKey}` }, timeout: 30000 });
+  }
+
   /** TorBox runs a few torrents at a time and keeps the rest in a queue of its own. */
   async listQueued(): Promise<TorrentInfo[]> {
     if (apiDisabled || !this.isConfigured() || this.isRateLimited()) return [];
@@ -320,18 +364,13 @@ export class TorBoxProvider implements DebridProvider {
    */
   async startQueued(queuedId: string): Promise<void> {
     if (this.isRateLimited()) throw new Error(`TorBox asked us to slow down; try again in ${this.getWaitTime()} seconds`);
-    const start = async () => {
-      await rateLimiter.throttle(PROVIDER_NAME);
-      const res = await axiosIPv4.post(`${getBaseUrl()}/v1/api/queued/controlqueued`, { queued_id: Number(queuedId), operation: 'start' }, { headers: torboxHeaders(), timeout: 30000 });
-      if (res.data?.success === false) throw new Error(torboxDetail({ response: res }));
-    };
+    const start = () => this.controlQueued(queuedId, 'start');
     try {
       await start();
       console.log(`[${new Date().toISOString()}][torbox] started queued torrent ${queuedId}`);
       return;
     } catch (err: any) {
-      const code = String(err?.response?.data?.error || '');
-      if (!NO_SLOT.test(`${code} ${torboxDetail(err)}`)) throw new Error(`TorBox couldn't start it: ${torboxDetail(err)}`);
+      if (!noSlot(err)) throw new Error(`TorBox couldn't start it: ${torboxDetail(err)}`);
     }
     const idle = idleSlot(await getAllTorrentsRaw(getClient()));
     if (!idle) throw new Error('Every TorBox slot is busy with a download that is moving. Try again when one finishes');

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.21.0] - 2026-12-24
+*Status: TorBox's queue keeps moving*
+
+### Added ✨
+- **Queue manager for TorBox** (`TORBOX_QUEUE_MANAGER=true`, off by default; `src/services/torboxQueue.ts`): TorBox looks at its own queue only every few hours, and torrents nobody seeds hold its few slots. Every two minutes this removes what had no seeder and got nothing for `TORBOX_QUEUE_PATIENCE_MIN` (20) minutes, and starts what waits in the free slots. One that did get something goes to the back of the queue once before it is removed, and one that is over 5% gets six times as long. Removed torrents are named in the log
+
 ### Version [0.20.0] - 2026-12-24
 *Status: see TorBox's own queue and start a download from it, and keep an add off your own disk*
 
