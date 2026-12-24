@@ -27,6 +27,8 @@ export interface ProgressItem {
   etaSecs: number | null;
   /** Seeders the provider is connected to or sees, while it downloads; null when it doesn't say. */
   seeders: number | null;
+  /** Waits in the provider's queue, and `POST /api/progress/start` with this id starts it now. */
+  startId: string | null;
   addedAt: string | null;
 }
 
@@ -88,8 +90,14 @@ export function fromDebrid(provider: { id: string; displayName: string }, t: Deb
     speedBps,
     etaSecs: etaOf(size, percent, speedBps),
     seeders: seedersOf(state, t.raw),
+    startId: null,
     addedAt: when && !Number.isNaN(when.getTime()) ? when.toISOString() : null,
   };
+}
+
+/** One that waits in the provider's own queue. */
+export function fromQueue(provider: { id: string; displayName: string }, t: DebridTorrent & { id: string }): ProgressItem {
+  return { ...fromDebrid(provider, { ...t, status: 'queued', progress: 0 }), seeders: null, startId: t.id };
 }
 
 export interface LocalLike {
@@ -123,6 +131,7 @@ export function fromLocal(t: LocalLike): ProgressItem {
     speedBps,
     etaSecs: etaOf(t.size, percent, speedBps),
     seeders: null,
+    startId: null,
     addedAt: t.added_at ? new Date(t.added_at * 1000).toISOString() : null,
   };
 }

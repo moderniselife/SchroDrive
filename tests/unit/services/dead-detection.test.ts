@@ -81,6 +81,19 @@ describe('bridge-dead handling', () => {
 });
 
 describe('addMagnetOnce', () => {
+  test('a dead torrent only goes where it is cached, when asked to', async () => {
+    const calls: string[] = [];
+    const provider = { listTorrents: async () => [], addMagnet: async () => { calls.push('add'); }, addMagnetIfCached: async () => { calls.push('cached'); } };
+    const magnet = `magnet:?xt=urn:btih:${'d'.repeat(40)}`;
+    await addMagnetOnce(provider, magnet, 'x', true);
+    config.repairCachedOnly = true;
+    try {
+      await addMagnetOnce(provider, magnet, 'x', true);
+      await addMagnetOnce(provider, magnet, 'x');
+    } finally { config.repairCachedOnly = false; }
+    expect(calls).toEqual(['add', 'cached', 'add']);
+  });
+
   test('does not add a second copy of a hash the account already has', async () => {
     const added: string[] = [];
     const provider = {

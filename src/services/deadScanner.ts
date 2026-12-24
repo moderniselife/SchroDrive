@@ -1,3 +1,4 @@
+import { magnetFromHash } from "../core/magnet";
 import { config } from "../core/config";
 import { searchIndexer, pickBestResult, getMagnet, getMagnetOrResolve } from "../indexers/index";
 import { registry, type TorrentInfo } from "../providers";
@@ -111,16 +112,19 @@ function extractHashFromResult(r: any): string | null {
  * cannot pile up copies of the same torrent.
  */
 export async function addMagnetOnce(
-  provider: { listTorrents(): Promise<TorrentInfo[]>; addMagnet(magnet: string, name?: string): Promise<unknown> },
+  provider: { listTorrents(): Promise<TorrentInfo[]>; addMagnet(magnet: string, name?: string): Promise<unknown>; addMagnetIfCached?(magnet: string, name?: string): Promise<unknown> },
   magnet: string,
   name?: string,
+  /** Nobody seeds it: only worth adding where it is there already. */
+  dead = false,
 ): Promise<void> {
   const hash = extractHashFromMagnet(magnet);
   if (hash) {
     const existing = await provider.listTorrents().catch(() => [] as TorrentInfo[]);
     if (existing.some(t => String(t.raw?.hash || '').toLowerCase() === hash)) return;
   }
-  await provider.addMagnet(magnet, name);
+  if (dead && config.repairCachedOnly && provider.addMagnetIfCached) await provider.addMagnetIfCached(magnet, name);
+  else await provider.addMagnet(magnet, name);
 }
 
 /**
@@ -343,7 +347,7 @@ async function scanProviderDead(): Promise<Record<string, any>> {
         const title = torrentTitleLike(t);
         if (provider.repairTorrent) {
           try {
-            const result = await provider.repairTorrent(t.id);
+            const result = await provider.repairTorrent(t.id, title);
             if (result.repaired) {
               summary.preemptive.push({ provider: provider.id, title });
               console.log(`[${new Date().toISOString()}][dead-scan] pre-emptive repair succeeded`, { provider: provider.id, title });
@@ -381,7 +385,7 @@ async function scanProviderDead(): Promise<Record<string, any>> {
           while (repairAttempts < config.repairMaxAttempts && !repaired) {
             repairAttempts++;
             try {
-              const result = await provider.repairTorrent(t.id);
+              const result = await provider.repairTorrent(t.id, title);
               repaired = result.repaired;
               if (!repaired && result.reason === 'legally-blocked') {
                 legallyBlocked = true;
@@ -411,12 +415,12 @@ async function scanProviderDead(): Promise<Record<string, any>> {
         let crossRepaired = false;
         if (config.enableRepair && !legallyBlocked) {
           if (infoHash) {
-            const magnet = `magnet:?xt=urn:btih:${infoHash.toUpperCase()}`;
+            const magnet = magnetFromHash(infoHash, title);
     const otherProviders = registry.enabled().filter(p => p.id !== provider.id);
 
             for (const other of otherProviders) {
               try {
-                await addMagnetOnce(other, magnet, title);
+                await addMagnetOnce(other, magnet, title, true);
                 crossRepaired = true;
                 summary.crossRepaired.push({ from: provider.id, to: other.id, title });
                 console.log(`[${new Date().toISOString()}][dead-scan] cross-provider repair: ${provider.id} → ${other.id}`, { title });
@@ -530,7 +534,7 @@ export async function scanBridgeDead(): Promise<Record<string, any>> {
           let repaired = false;
           for (let i = 0; i < config.repairMaxAttempts && !repaired; i++) {
             try {
-              const result = await provider.repairTorrent(torrentId);
+              const result = await provider.repairTorrent(torrentId, info.name);
               repaired = result.repaired;
               if (!repaired && result.reason === 'legally-blocked') {
                 legallyBlocked = true;
@@ -551,7 +555,7 @@ export async function scanBridgeDead(): Promise<Record<string, any>> {
         // The same magnet on another provider (Real-Debrid refusing it is
         // no reason TorBox can't serve it). Skipped for legally-blocked
         // (451) torrents: the same hash is blocked everywhere, so replace it.
-        const magnet = `magnet:?xt=urn:btih:${hash.toUpperCase()}`;
+        const magnet = magnetFromHash(hash, info.name);
         let moved = false;
         if (!legallyBlocked) {
           for (const other of registry.enabled().filter(p => p.id !== provider.id)) {

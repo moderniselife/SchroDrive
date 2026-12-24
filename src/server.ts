@@ -32,7 +32,7 @@ import cors from "cors";
 import fs from "fs";
 import path from "path";
 import { config, providersSet } from "./core/config";
-import { fromDebrid, fromLocal, recent, type ProgressItem } from "./services/progressFeed";
+import { fromDebrid, fromQueue, fromLocal, recent, type ProgressItem } from "./services/progressFeed";
 import crypto from "crypto";
 import { searchIndexer, searchIndexers, searchScrapers, searchProblems, pickBestResult, getMagnet, getProviderName, isIndexerConfigured, isAnyScraperConfigured } from "./indexers/index";
 import { addIndexer, availableIndexers, importFromProwlarr, listIndexers, refreshDefinitions, removeIndexer, searchBuiltin, testIndexer, updateIndexer, IndexerError } from "./indexers/builtin";
@@ -173,6 +173,8 @@ export function startServer() {
   app.get("/api/status", (_req, res) => {
     res.json({
       ok: true,
+      // What a media server can ask of this version, beyond what every version does
+      features: ["add-fallback"],
       isDocker: isRunningInDocker(),
       services: {
         webhook: config.runWebhook,
@@ -529,6 +531,7 @@ export function startServer() {
         await Promise.all(registry.enabled().map(async (provider) => {
           try {
             for (const t of await provider.listTorrents()) items.push(fromDebrid(provider, t));
+            if (provider.listQueued && provider.startQueued) for (const t of await provider.listQueued()) items.push(fromQueue(provider, t));
           } catch (err: any) {
             console.error(`[api/progress] ${provider.id} error:`, err.message);
           }
@@ -543,6 +546,26 @@ export function startServer() {
       res.json(progressCache.body);
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err.message, torrents: [] });
+    }
+  });
+
+  /**
+   * POST /api/progress/start — Starts a download that waits in a provider's own queue, ahead of
+   * the others. `{ provider, id }`, the `provider` and `startId` of an item of GET /api/progress.
+   */
+  app.post("/api/progress/start", async (req, res) => {
+    if (!config.progressApiEnabled) return res.status(404).json({ ok: false });
+    const { provider: id, id: queued } = req.body || {};
+    const provider = registry.enabled().find((p) => p.id === id);
+    if (!provider?.startQueued || !/^\d{1,18}$/.test(String(queued ?? ""))) {
+      return res.status(400).json({ ok: false, error: "That isn't a download waiting in a queue" });
+    }
+    try {
+      await provider.startQueued(String(queued));
+      progressCache = null;
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(409).json({ ok: false, error: err.message });
     }
   });
 
@@ -1009,11 +1032,12 @@ export function startServer() {
    * - `magnet` (required) — The magnet URI to add, or the `downloadUrl` of a search result.
    * - `name` (optional) — Human-readable name for the torrent.
    * - `category` (optional) — `music`, `audiobooks` or `books`: what the release is. Only used when `MEDIA_EXTRA_VIEWS` is on.
+   * - `fallback` (optional) — `false`: debrid services only, never our own torrent client.
    * - `provider` (optional) — T    * For Real-Debrid, automatically selects all files after adding.
    */
   app.post("/api/add", async (req, res) => {
     try {
-      const { magnet, name, provider: targetProvider, category } = req.body || {};
+      const { magnet, name, provider: targetProvider, category, fallback } = req.body || {};
 
       if (!magnet) {
         return res.status(400).json({ ok: false, error: "Missing 'magnet' in request body" });
@@ -1046,7 +1070,7 @@ export function startServer() {
         // Use configured strategy
         const addStrategy = (config as any).addStrategy || 'all';
         console.log(`[${new Date().toISOString()}][api/add] adding with strategy '${addStrategy}'`, { name });
-        const { results } = await registry.addMagnetWithStrategy(magnet, name, addStrategy, true);
+        const { results } = await registry.addMagnetWithStrategy(magnet, name, addStrategy, true, fallback === false);
         const anySuccess = results.some(r => r.success);
         if (!anySuccess) {
           return res.status(503).json({ ok: false, error: results.map(r => r.error).filter(Boolean).join(". ") || "Failed to add to any provider", results });

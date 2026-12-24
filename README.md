@@ -1017,6 +1017,7 @@ deletion transition.
 | `DEAD_SCAN_INTERVAL_S` | `600` | Scan interval (seconds) |
 | `DEAD_IDLE_MIN` | `120` | Minutes before considering a torrent idle |
 | `TORBOX_STUCK_HOURS` | `0` (off) | TorBox torrents still unfinished with no seeders this many hours after being added count as dead, so the dead scanner removes them and looks for a cached release. TorBox reports these as "checking" or "incomplete", which the status rule misses |
+| `TORBOX_STUCK_EMPTY_HOURS` | `0` (same limit) | A shorter limit, like `1`, for torrents that never got a single byte. TorBox runs only a few torrents at a time, and each of these holds a slot while the rest wait in its queue |
 | `BLACKLIST_PATH` | `/tmp/schrodrive/blacklist.json` | Path to the persistent blacklist file |
 
 ### 🔄 Auto-Update
@@ -1066,6 +1067,7 @@ deletion transition.
 | `ENABLE_REPAIR` | `true` | Enable torrent repair (same-provider + cross-provider) |
 | `BRIDGE_DEAD_REPAIR` | `false` | Also repair torrents the WebDAV bridge finds dead (re-add, then the same magnet on another provider) before searching for a replacement |
 | `REPAIR_MAX_ATTEMPTS` | `3` | Max repair attempts per torrent before giving up |
+| `REPAIR_CACHED_ONLY` | `false` | When a torrent died on one provider, move it to TorBox only if TorBox has it cached already. Otherwise a replacement is looked for, and dead torrents don't fill TorBox's slots and queue |
 | `PREEMPTIVE_REPAIR` | `true` | Detect and repair stalling torrents before they die |
 | `PREEMPTIVE_REPAIR_STALL_MIN` | `30` | Minutes of stalling before pre-emptive repair triggers |
 
@@ -1127,7 +1129,7 @@ Manage them under **Local Torrents** in the web GUI, or through the API:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PROGRESS_API_ENABLED` | `false` | Turn on `GET /api/progress`: what is downloading (percentage, speed, time left, seeders, state) and what finished in the last 3 days, from every provider and the local client. Media servers such as Tachyon show it as a progress bar next to each request. Answers are cached for 10 seconds |
+| `PROGRESS_API_ENABLED` | `false` | Turn on `GET /api/progress`: what is downloading (percentage, speed, time left, seeders, state) and what finished in the last 3 days, from every provider and the local client. Media servers such as Tachyon show it as a progress bar next to each request. Answers are cached for 10 seconds. Also `POST /api/progress/start` with `{ "provider", "id" }` (an item's `provider` and `startId`), which starts a download that waits in TorBox's own queue |
 | `LOCAL_TORRENTS_ENABLED` | `false` | Turn the torrent client on |
 | `LOCAL_TORRENTS_DIR` | `MOUNT_BASE/local` | Where files go. `data/` is what is seeded, `library/` the finished files (hard links, so no extra space) |
 | `LOCAL_FALLBACK_MINUTES` | `60` | How long a torrent may sit on debrid without progress before it is downloaded locally. `0` = never |

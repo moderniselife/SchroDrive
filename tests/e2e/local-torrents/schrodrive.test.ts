@@ -150,6 +150,28 @@ describe.skipIf(!ENGINE)('local torrents in SchroDrive', () => {
     await until(async () => (await local(t.hash))?.state === 'seeding');
   });
 
+  test('asked for on debrid only, nothing is downloaded locally: not at once, not when it is stuck, not a private one', async () => {
+    const t = await seeded('Debrid.Only.2024');
+    const add = (magnet: string | Buffer) => typeof magnet === 'string'
+      ? registry.addMagnetWithStrategy(magnet, 'Debrid.Only.2024', 'all', true, true)
+      : registry.addTorrentFileWithStrategy(magnet, 'Debrid.Only.2024', 'all', true);
+    refuse = true;
+    expect((await add(t.magnet)).results.map((r) => [r.provider, r.success])).toEqual([['fakedebrid', false]]);
+    refuse = false;
+    // Added before with the usual fallback: the later choice counts
+    await registry.addMagnetWithStrategy(t.magnet, 'Debrid.Only.2024', 'all', true);
+    expect(getDb().prepare('SELECT 1 FROM local_fallback').get()).toBeTruthy();
+    await add(t.magnet);
+    expect(getDb().prepare('SELECT 1 FROM local_fallback').get()).toBeFalsy();
+    await checkStuck((id) => registry.get(id), Date.now() + 7_200_000);
+    sent.length = 0;
+    const secret = makeTorrent('Private.Only', { 'a.mkv': randomBytes(1000) }, tracker.url, true);
+    expect((await add(secret.file)).results).toMatchObject([{ success: false, error: expect.stringContaining('private tracker') }]);
+    expect(sent).toEqual([]);
+    expect(await local(t.hash)).toBeUndefined();
+    expect(await local(secret.hash)).toBeUndefined();
+  });
+
   test('with local torrents off, a private .torrent is refused rather than sent to debrid', async () => {
     sent.length = 0;
     const t = makeTorrent('Other.Private', { 'a.mkv': randomBytes(1000) }, tracker.url, true);

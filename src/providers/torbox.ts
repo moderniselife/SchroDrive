@@ -13,6 +13,7 @@
  * @module providers/torbox
  */
 
+import { magnetFromHash } from '../core/magnet';
 import { titleMatchesTorrent } from '../core/titleMatch';
 import { TorboxClient } from 'node-torbox-api';
 import axios from 'axios';
@@ -161,9 +162,11 @@ export function torboxProgressPercent(item: any): number {
  * A TorBox torrent that will never finish: not downloaded, no seeders, and added more than
  * `hours` ago. TorBox reports these as "checking", "incomplete" or "metaDL" rather than
  * "stalled", so the status rule alone never catches them and they pile up (and hold active
- * slots). `hours` 0 turns the rule off.
+ * slots). `hours` 0 turns the rule off. `emptyHours` is a shorter limit for one that hasn't got
+ * a single byte yet; 0 means the same limit.
  */
-export function torboxStuck(item: any, hours: number, now = Date.now()): boolean {
+export function torboxStuck(item: any, hours: number, now = Date.now(), emptyHours = 0): boolean {
+  if (emptyHours > 0 && !(item?.progress > 0)) hours = hours > 0 ? Math.min(hours, emptyHours) : emptyHours;
   if (!(hours > 0) || !item || item.download_finished === true) return false;
   if (typeof item.seeds === 'number' && item.seeds > 0) return false;
   const added = Date.parse(item.created_at);
@@ -178,6 +181,26 @@ export function torboxStuck(item: any, hours: number, now = Date.now()): boolean
  * management, WebDAV bridge support, plan limitation tracking,
  * and mount configuration.
  */
+/** What TorBox itself says went wrong, rather than "Request failed with status code 400". */
+function torboxDetail(err: any): string {
+  const d = err?.response?.data;
+  return String(d?.detail || d?.error || err?.message || err);
+}
+
+/** Every slot is taken: TorBox's words for it, or its error code. */
+const NO_SLOT = /active.?limit|limit reached|too many active|slot|concurrent/i;
+
+/**
+ * The running torrent that gives up its slot for one that should go first: nobody seeds it, and
+ * it got nothing in ten minutes. The one that tried longest. Undefined when all of them move.
+ */
+export function idleSlot(list: any[], now = Date.now()): any | undefined {
+  return list
+    .filter((t) => t?.active && t.hash && t.download_finished !== true && !(t.seeds > 0) && !(t.progress > 0) && !(t.download_speed > 0)
+      && now - Date.parse(t.created_at) > 600_000)
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))[0];
+}
+
 /** Fetches every torrent on the account, 1000 per page (the API's page size). */
 async function getAllTorrentsRaw(c: ReturnType<typeof getClient>): Promise<any[]> {
   const all: any[] = [];
@@ -273,6 +296,57 @@ export class TorBoxProvider implements DebridProvider {
     }
   }
 
+  /** TorBox runs a few torrents at a time and keeps the rest in a queue of its own. */
+  async listQueued(): Promise<TorrentInfo[]> {
+    if (apiDisabled || !this.isConfigured() || this.isRateLimited()) return [];
+    await rateLimiter.throttle(PROVIDER_NAME);
+    try {
+      const res = await axiosIPv4.get(`${getBaseUrl()}/v1/api/queued/getqueued?type=torrent&bypass_cache=true`, { headers: torboxHeaders(), timeout: 20000 });
+      rateLimiter.recordSuccess(PROVIDER_NAME);
+      const list: any[] = Array.isArray(res.data?.data) ? res.data.data : [];
+      return list.map((t) => ({
+        id: String(t.id), name: String(t.name || t.hash || ''), status: 'queued', progress: 0, bytes: 0, files: [],
+        addedAt: t.created_at ? new Date(t.created_at) : undefined, raw: t,
+      }) as TorrentInfo);
+    } catch (err: any) {
+      this.handleError(err, 'list queued torrents');
+      return [];
+    }
+  }
+
+  /**
+   * Starts a queued torrent now. With every slot taken, a torrent nobody seeds gives up its slot
+   * and goes to the back of the queue, so nothing is lost.
+   */
+  async startQueued(queuedId: string): Promise<void> {
+    if (this.isRateLimited()) throw new Error(`TorBox asked us to slow down; try again in ${this.getWaitTime()} seconds`);
+    const start = async () => {
+      await rateLimiter.throttle(PROVIDER_NAME);
+      const res = await axiosIPv4.post(`${getBaseUrl()}/v1/api/queued/controlqueued`, { queued_id: Number(queuedId), operation: 'start' }, { headers: torboxHeaders(), timeout: 30000 });
+      if (res.data?.success === false) throw new Error(torboxDetail({ response: res }));
+    };
+    try {
+      await start();
+      console.log(`[${new Date().toISOString()}][torbox] started queued torrent ${queuedId}`);
+      return;
+    } catch (err: any) {
+      const code = String(err?.response?.data?.error || '');
+      if (!NO_SLOT.test(`${code} ${torboxDetail(err)}`)) throw new Error(`TorBox couldn't start it: ${torboxDetail(err)}`);
+    }
+    const idle = idleSlot(await getAllTorrentsRaw(getClient()));
+    if (!idle) throw new Error('Every TorBox slot is busy with a download that is moving. Try again when one finishes');
+    await this.deleteTorrent(String(idle.id));
+    try {
+      await start();
+      console.log(`[${new Date().toISOString()}][torbox] started queued torrent ${queuedId} in place of ${idle.name}, which nobody seeds`);
+    } catch (err: any) {
+      throw new Error(`TorBox couldn't start it: ${torboxDetail(err)}`);
+    } finally {
+      await this.addMagnet(magnetFromHash(idle.hash, idle.name), idle.name).catch((err: any) =>
+        console.warn(`[${new Date().toISOString()}][torbox] could not queue ${idle.name} again: ${torboxDetail(err)}`));
+    }
+  }
+
   /**
    * Looks up one torrent directly by its persisted TorBox ID.
    * Only an explicit 404 is treated as authoritative absence.
@@ -346,6 +420,29 @@ export class TorBoxProvider implements DebridProvider {
     } catch (err: any) {
       checkPlanError(err);
       this.handleError(err, 'add magnet');
+      throw err;
+    }
+  }
+
+  /** Adds a magnet only when TorBox already has its files, so it never takes a slot or a place in the queue. */
+  async addMagnetIfCached(magnet: string, name?: string): Promise<AddMagnetResult> {
+    if (apiDisabled) throw new Error(apiDisabledReason);
+    if (this.isRateLimited()) throw new Error(`TorBox rate limited, retry in ${this.getWaitTime()}s`);
+    await rateLimiter.throttle(PROVIDER_NAME);
+    const form = new FormData();
+    form.append('magnet', magnet);
+    form.append('add_only_if_cached', 'true');
+    if (name) form.append('name', name);
+    try {
+      const res = await axiosIPv4.post(`${getBaseUrl()}/v1/api/torrents/createtorrent`, form, { headers: { Authorization: `Bearer ${config.torboxApiKey}` }, timeout: 30000 });
+      rateLimiter.recordSuccess(PROVIDER_NAME);
+      const id = String(res.data?.data?.torrent_id || '');
+      if (!id) throw new Error(torboxDetail({ response: res }));
+      return { id };
+    } catch (err: any) {
+      // Not an outage: TorBox answered, and the answer is no
+      if (/not.?cached/i.test(`${err?.response?.data?.error} ${torboxDetail(err)}`)) throw new Error('TorBox does not have it cached');
+      this.handleError(err, 'add cached magnet');
       throw err;
     }
   }
@@ -473,7 +570,7 @@ export class TorBoxProvider implements DebridProvider {
     if (status.includes('failed')) return true;
     if (status.includes('stalled')) return true;
     if (status.includes('inactive')) return true;
-    if (torboxStuck(torrent?.raw, config.torboxStuckHours)) return true;
+    if (torboxStuck(torrent?.raw, config.torboxStuckHours, Date.now(), config.torboxStuckEmptyHours)) return true;
     return false;
   }
 
@@ -558,7 +655,7 @@ export class TorBoxProvider implements DebridProvider {
    * @param torrentId - The TorBox torrent ID to repair.
    * @returns `true` if repair succeeded, `false` if the torrent should be replaced.
    */
-  async repairTorrent(torrentId: string): Promise<RepairResult> {
+  async repairTorrent(torrentId: string, name?: string): Promise<RepairResult> {
     console.log(`[${new Date().toISOString()}][torbox] attempting repair for torrent ${torrentId}`);
 
     // Step 1: Get the info hash before deletion
@@ -577,7 +674,7 @@ export class TorBoxProvider implements DebridProvider {
     }
 
     // Step 3: Re-add the same magnet
-    const magnet = `magnet:?xt=urn:btih:${infoHash.toUpperCase()}`;
+    const magnet = magnetFromHash(infoHash, name);
     try {
       const result = await this.addMagnet(magnet);
       if (result.id) {

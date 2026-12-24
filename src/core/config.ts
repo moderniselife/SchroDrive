@@ -206,6 +206,8 @@ export const config = {
    *  dead, so the dead scanner removes them and looks for a cached release. 0 (the default) keeps
    *  the old rule: only "failed", "stalled" or "inactive" statuses are dead. */
   torboxStuckHours: asNumber(process.env.TORBOX_STUCK_HOURS, 0),
+  /** The same for one that never got a byte: it holds one of TorBox's few slots. 0 = the same limit. */
+  torboxStuckEmptyHours: asNumber(process.env.TORBOX_STUCK_EMPTY_HOURS, 0),
   // Runtime toggles for additional services
   runMount: asBool(process.env.RUN_MOUNT),
   runDeadScanner: asBool(process.env.RUN_DEAD_SCANNER),
@@ -329,6 +331,8 @@ export const config = {
   stremioAddonPort: asNumber(process.env.STREMIO_ADDON_PORT, 7000),
   // --- Torrent Repair ---
   enableRepair: String(process.env.ENABLE_REPAIR ?? "true").toLowerCase() !== "false",
+  /** Move a dead torrent to another provider only when that one has it cached (TorBox can tell). */
+  repairCachedOnly: String(process.env.REPAIR_CACHED_ONLY ?? "false").toLowerCase() === "true",
   repairMaxAttempts: asNumber(process.env.REPAIR_MAX_ATTEMPTS, 3),
   // Torrents the WebDAV bridge finds dead (every file answering errors) get the same repair as
   // provider-dead ones before a replacement is searched for: re-add on the same provider, then

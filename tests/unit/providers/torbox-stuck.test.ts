@@ -22,6 +22,13 @@ describe("torboxStuck", () => {
   test("finished: never stuck", () => {
     expect(torboxStuck({ download_finished: true, seeds: 0, created_at: hoursAgo(48) }, 12, now)).toBe(false);
   });
+  test("one that never got a byte can have a shorter limit; one that did keeps the long one", () => {
+    const item = (progress: number) => ({ download_finished: false, seeds: 0, progress, created_at: hoursAgo(2) });
+    expect(torboxStuck(item(0), 12, now, 1)).toBe(true);
+    expect(torboxStuck(item(0.4), 12, now, 1)).toBe(false);
+    expect(torboxStuck(item(0), 12, now)).toBe(false);
+    expect(torboxStuck(item(0), 0, now, 1)).toBe(true);
+  });
   test("no added time: left alone", () => {
     expect(torboxStuck({ download_finished: false, seeds: 0 }, 12, now)).toBe(false);
   });

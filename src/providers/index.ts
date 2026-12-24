@@ -180,6 +180,8 @@ export interface DebridProvider {
   listTorrentsStream?(): AsyncGenerator<TorrentInfo[], void, unknown>;
   /** Adds a magnet link to the provider for downloading. */
   addMagnet(magnet: string, name?: string): Promise<AddMagnetResult>;
+  /** The same, but refused unless the provider already has the files (TorBox). */
+  addMagnetIfCached?(magnet: string, name?: string): Promise<AddMagnetResult>;
   /**
    * Uploads a .torrent file buffer to the debrid provider.
    * Optional — providers that don't support this should not implement it.
@@ -199,7 +201,12 @@ export interface DebridProvider {
    * `reason` is `'legally-blocked'` when the provider answered 451 (the torrent
    * should be replaced, not re-added elsewhere).
    */
-  repairTorrent?(torrentId: string): Promise<RepairResult>;
+  repairTorrent?(torrentId: string, name?: string): Promise<RepairResult>;
+
+  /** Torrents waiting in the provider's own queue, which its torrent list leaves out (TorBox). */
+  listQueued?(): Promise<TorrentInfo[]>;
+  /** Starts a torrent that waits in that queue now, ahead of the others. Throws why it can't. */
+  startQueued?(queuedId: string): Promise<void>;
 
   // --- Download Operations (optional — TB has web/usenet, RD doesn't) -------
 
