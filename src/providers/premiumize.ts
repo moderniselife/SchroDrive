@@ -12,6 +12,7 @@
  * @module providers/premiumize
  */
 
+import { magnetFromHash } from '../core/magnet';
 import { titleMatchesTorrent } from '../core/titleMatch';
 import { axiosIPv4 } from '../core/httpClient';
 import { sanitiseName } from '../core/utils';
@@ -449,7 +450,7 @@ export class PremiumizeProvider implements DebridProvider {
    * @param torrentId - The Premiumize transfer ID to repair.
    * @returns `true` if repair succeeded, `false` if the transfer should be replaced.
    */
-  async repairTorrent(torrentId: string): Promise<RepairResult> {
+  async repairTorrent(torrentId: string, name?: string): Promise<RepairResult> {
     console.log(`[${new Date().toISOString()}][premiumize] attempting repair for transfer ${torrentId}`);
 
     // Step 1: Get the info hash before deletion
@@ -468,7 +469,7 @@ export class PremiumizeProvider implements DebridProvider {
     }
 
     // Step 3: Re-add the same magnet
-    const magnet = `magnet:?xt=urn:btih:${infoHash.toUpperCase()}`;
+    const magnet = magnetFromHash(infoHash, name);
     try {
       const result = await this.addMagnet(magnet);
       if (result.id) {

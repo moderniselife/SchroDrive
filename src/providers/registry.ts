@@ -10,11 +10,14 @@ import { isKnownMagnet, addKnownMagnet } from '../core/db';
 import { readTorrentFile, magnetFor, type TorrentFileInfo } from '../core/torrentFile';
 import { addLocal, localTorrentsOn, type Need } from '../services/localTorrents';
 import { isIndexerLink, resolveIndexerLink, type Resolved } from '../indexers/download';
-import { watchDebrid } from '../services/localFallback';
+import { forgetDebrid, watchDebrid } from '../services/localFallback';
 
 type AddResults = Array<{ provider: string; success: boolean; result?: AddMagnetResult; error?: string }>;
 
 /** Adds to our own torrent client, recording the outcome beside the providers'. */
+/** Asked for on debrid only, but debrid must never see a private torrent. */
+const PRIVATE_NOT_LOCAL = { provider: 'local', success: false, error: 'This is from a private tracker, so it can only be downloaded to your own disk, never by a debrid service' };
+
 async function addToLocal(source: string | Buffer, name: string | undefined, results: AddResults, need?: Need): Promise<void> {
   try {
     const hash = await addLocal(source, { name, ...(need ? { need } : {}) });
@@ -359,6 +362,7 @@ class ProviderRegistry {
    * @param strategy - The distribution strategy. Defaults to `'all'`.
    * @param again - Send it even if it was added before: someone asked for it by hand, and it may
    *   have been removed since. Providers keep the one they have.
+   * @param debridOnly - Never download it to our own disk, now or later.
    * @returns An object containing per-provider results.
    */
   async addMagnetWithStrategy(
@@ -366,6 +370,7 @@ class ProviderRegistry {
     name?: string,
     strategy: AddStrategy = 'all',
     again = false,
+    debridOnly = false,
   ): Promise<{ results: Array<{ provider: string; success: boolean; result?: AddMagnetResult; error?: string }> }> {
     // From an indexer, with only a link: get the torrent from there first
     if (isIndexerLink(magnet)) {
@@ -382,23 +387,24 @@ class ProviderRegistry {
       if (isPrivate && !localTorrentsOn()) {
         return { results: [{ provider: 'indexer', success: false, error: 'This is from a private tracker, so it can only be downloaded by SchroDrive itself: set LOCAL_TORRENTS_ENABLED=true' }] };
       }
+      if (isPrivate && debridOnly) return { results: [PRIVATE_NOT_LOCAL] };
       if (isPrivate) {
         const results: AddResults = [];
         await addToLocal('torrent' in got ? got.torrent : got.magnet, name, results, got.need);
         return { results };
       }
-      return 'torrent' in got ? this.addTorrentFileWithStrategy(got.torrent, name || 'unknown', strategy) : this.addMagnetWithStrategy(got.magnet, name, strategy, again);
+      return 'torrent' in got ? this.addTorrentFileWithStrategy(got.torrent, name || 'unknown', strategy, debridOnly) : this.addMagnetWithStrategy(got.magnet, name, strategy, again, debridOnly);
     }
 
     // A plain web address can only be a .torrent file
-    if (/^https?:\/\//i.test(magnet)) return this.addTorrentFileFromUrl(magnet, name || 'unknown', strategy);
+    if (/^https?:\/\//i.test(magnet)) return this.addTorrentFileFromUrl(magnet, name || 'unknown', strategy, debridOnly);
 
     // Auto-detect .torrent file URLs (returned by getMagnetOrResolve with torrent: prefix)
     // and transparently delegate to addTorrentFileFromUrl instead
     if (magnet.startsWith('torrent:')) {
       const torrentUrl = magnet.slice('torrent:'.length);
       console.log(`[${new Date().toISOString()}][registry] Detected .torrent file URL — delegating to file upload`, { url: torrentUrl, name });
-      return this.addTorrentFileFromUrl(torrentUrl, name || 'unknown', strategy);
+      return this.addTorrentFileFromUrl(torrentUrl, name || 'unknown', strategy, debridOnly);
     }
 
     const providers = this.ordered();
@@ -462,7 +468,9 @@ class ProviderRegistry {
 
     // Debrid first: our own client takes what no provider would. Legally blocked torrents were
     // dealt with above and are not picked up again here.
-    if (localTorrentsOn() && !legallyBlocked) {
+    if (debridOnly) {
+      if (infoHash) forgetDebrid(infoHash);
+    } else if (localTorrentsOn() && !legallyBlocked) {
       if (!results.some((r) => r.success)) await addToLocal(magnet, name, results);
       else if (infoHash) watchDebrid(infoHash, magnet, name, accepted(results));
     }
@@ -486,6 +494,7 @@ class ProviderRegistry {
     torrentUrl: string,
     name: string,
     strategy: AddStrategy = 'all',
+    debridOnly = false,
   ): Promise<{ results: Array<{ provider: string; success: boolean; result?: AddMagnetResult; error?: string }> }> {
     const results: Array<{ provider: string; success: boolean; result?: AddMagnetResult; error?: string }> = [];
 
@@ -513,7 +522,7 @@ class ProviderRegistry {
       return { results: [{ provider: 'registry', success: false, error }] };
     }
 
-    return this.addTorrentFileWithStrategy(fileBuffer, name, strategy);
+    return this.addTorrentFileWithStrategy(fileBuffer, name, strategy, debridOnly);
   }
 
   /**
@@ -524,12 +533,14 @@ class ProviderRegistry {
     fileBuffer: Buffer,
     name: string,
     strategy: AddStrategy = 'all',
+    debridOnly = false,
   ): Promise<{ results: AddResults }> {
     const results: AddResults = [];
     let info: TorrentFileInfo | undefined;
     let legallyBlocked = false;
     if (localTorrentsOn()) {
       try { info = readTorrentFile(fileBuffer); } catch { /* let the providers judge it */ }
+      if (info?.private && debridOnly) return { results: [PRIVATE_NOT_LOCAL] };
       if (info?.private) {
         await addToLocal(fileBuffer, name, results);
         return { results };
@@ -565,7 +576,9 @@ class ProviderRegistry {
       }
     }
 
-    if (localTorrentsOn() && info && !legallyBlocked) {
+    if (debridOnly) {
+      if (info) forgetDebrid(info.hash);
+    } else if (localTorrentsOn() && info && !legallyBlocked) {
       if (!results.some((r) => r.success)) await addToLocal(fileBuffer, name, results);
       else watchDebrid(info.hash, magnetFor(info), name, accepted(results));
     }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { etaOf, fromDebrid, fromLocal, recent, stateOf } from '../../../src/services/progressFeed';
+import { etaOf, fromDebrid, fromLocal, fromQueue, recent, stateOf } from '../../../src/services/progressFeed';
 
 const rd = { id: 'realdebrid', displayName: 'Real-Debrid' };
 
@@ -35,6 +35,11 @@ describe('progress feed', () => {
     expect(of('downloading', { seeds: 7 })).toBe(7);
     expect(of('downloading', {})).toBeNull();
     expect(of('downloaded', { seeders: 3 }, 100)).toBeNull();
+  });
+
+  test('one in the provider\'s own queue can be started', () => {
+    expect(fromQueue({ id: 'torbox', displayName: 'TorBox' }, { id: '6336011', name: 'Show', bytes: 0, raw: {} })).toMatchObject({ state: 'queued', startId: '6336011', seeders: null });
+    expect(fromDebrid(rd, { name: 'x', status: 'queued', progress: 0, bytes: 1 }).startId).toBeNull();
   });
 
   test('a local torrent is read from bytes done', () => {

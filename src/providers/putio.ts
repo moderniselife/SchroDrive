@@ -20,6 +20,7 @@
  * @module providers/putio
  */
 
+import { magnetFromHash } from '../core/magnet';
 import { titleMatchesTorrent } from '../core/titleMatch';
 import { axiosIPv4 } from '../core/httpClient';
 import { sanitiseName } from '../core/utils';
@@ -436,7 +437,7 @@ export class PutioProvider implements DebridProvider {
    * @param torrentId - The Put.io transfer ID to repair.
    * @returns `true` if repair succeeded, `false` if the transfer should be replaced.
    */
-  async repairTorrent(torrentId: string): Promise<RepairResult> {
+  async repairTorrent(torrentId: string, name?: string): Promise<RepairResult> {
     console.log(`[${new Date().toISOString()}][putio] attempting repair for transfer ${torrentId}`);
 
     const infoHash = await this.getInfoHash(torrentId);
@@ -452,7 +453,7 @@ export class PutioProvider implements DebridProvider {
       return { repaired: false };
     }
 
-    const magnet = `magnet:?xt=urn:btih:${infoHash.toUpperCase()}`;
+    const magnet = magnetFromHash(infoHash, name);
     try {
       const result = await this.addMagnet(magnet);
       if (result.id) {

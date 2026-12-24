@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.20.0] - 2026-12-24
+*Status: see TorBox's own queue and start a download from it, and keep an add off your own disk*
+
+### Added ✨
+- **TorBox's queue** in the progress feed: TorBox runs a few torrents at a time and holds the rest in a queue its torrent list doesn't show. They are in `GET /api/progress` now, with a `startId`
+- **Start one now** (`POST /api/progress/start` with `{ "provider": "torbox", "id": startId }`): ahead of the others. With every slot taken, a torrent nobody seeds and that got nothing in ten minutes goes to the back of the queue instead
+- **Debrid only** (`POST /api/add` with `"fallback": false`): never downloaded by the local torrent client, not right away and not later when debrid is stuck. Without it nothing changes: debrid first, then local when `LOCAL_TORRENTS_ENABLED=true`. `GET /api/status` lists `add-fallback` under `features`
+
+- `TORBOX_STUCK_EMPTY_HOURS`: a shorter limit than `TORBOX_STUCK_HOURS` for torrents that never got a byte and hold one of TorBox's few slots
+- `REPAIR_CACHED_ONLY`: a torrent that died on one provider only moves to TorBox when TorBox has it cached
+
+### Fixed 🐛
+- **Torrents called by their hash, stuck at 0%**: a repaired or moved torrent was added as a bare hash, with no name and no trackers, so the provider couldn't show what it was and often couldn't find it. Its name and large public trackers go along now
+
 ### Version [0.19.1] - 2026-12-24
 *Status: the progress feed says how many seeders a download has*
 
