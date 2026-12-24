@@ -1,3 +1,5 @@
+import { startTorboxQueue } from "./services/torboxQueue";
+import type { TorBoxProvider } from "./providers/torbox";
 import { startLocalTorrents, stopLocalTorrents } from "./services/localTorrents";
 import { startLocalFallback, stopLocalFallback } from "./services/localFallback";
 import { scheduleStartupDoctor } from "./services/doctor";
@@ -158,6 +160,10 @@ program
     startStrmServer().catch((err: any) => {
       console.error(`[serve] Failed to start STRM service (non-fatal): ${err?.message}`);
     });
+
+    // Keep TorBox's own queue moving
+    const torbox = registry.enabled().find((p) => p.id === "torbox");
+    if (torbox) startTorboxQueue(torbox as TorBoxProvider);
 
     // Start our own torrent client
     if (config.localTorrentsEnabled) {

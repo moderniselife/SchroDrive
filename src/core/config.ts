@@ -208,6 +208,12 @@ export const config = {
   torboxStuckHours: asNumber(process.env.TORBOX_STUCK_HOURS, 0),
   /** The same for one that never got a byte: it holds one of TorBox's few slots. 0 = the same limit. */
   torboxStuckEmptyHours: asNumber(process.env.TORBOX_STUCK_EMPTY_HOURS, 0),
+  /** Keep TorBox's queue flowing: throw out what nobody seeds, start what waits. */
+  torboxQueueManager: String(process.env.TORBOX_QUEUE_MANAGER ?? "false").toLowerCase() === "true",
+  /** Minutes without a seeder or a byte before a torrent loses its slot. */
+  torboxQueuePatienceMinutes: Math.max(5, asNumber(process.env.TORBOX_QUEUE_PATIENCE_MIN, 20)),
+  /** Torrents to run at once; 0 = what the plan allows. */
+  torboxSlots: asNumber(process.env.TORBOX_SLOTS, 0),
   // Runtime toggles for additional services
   runMount: asBool(process.env.RUN_MOUNT),
   runDeadScanner: asBool(process.env.RUN_DEAD_SCANNER),

@@ -1018,6 +1018,9 @@ deletion transition.
 | `DEAD_IDLE_MIN` | `120` | Minutes before considering a torrent idle |
 | `TORBOX_STUCK_HOURS` | `0` (off) | TorBox torrents still unfinished with no seeders this many hours after being added count as dead, so the dead scanner removes them and looks for a cached release. TorBox reports these as "checking" or "incomplete", which the status rule misses |
 | `TORBOX_STUCK_EMPTY_HOURS` | `0` (same limit) | A shorter limit, like `1`, for torrents that never got a single byte. TorBox runs only a few torrents at a time, and each of these holds a slot while the rest wait in its queue |
+| `TORBOX_QUEUE_MANAGER` | `false` | Keep TorBox's own queue moving: every two minutes, remove running torrents that nobody seeds and that get nothing, and start the ones that wait. Removed torrents are gone from TorBox for good (they are named in the log) |
+| `TORBOX_QUEUE_PATIENCE_MIN` | `20` | How long a torrent may go without a seeder or a byte before it loses its slot. Six times as long once it is over 5% |
+| `TORBOX_SLOTS` | `0` (your plan's) | How many torrents to run at once |
 | `BLACKLIST_PATH` | `/tmp/schrodrive/blacklist.json` | Path to the persistent blacklist file |
 
 ### 🔄 Auto-Update
