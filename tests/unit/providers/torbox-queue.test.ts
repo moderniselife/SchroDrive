@@ -61,15 +61,13 @@ describe('starting a queued torrent', () => {
   });
 
   test('one it does not have cached is refused, and that is no outage', async () => {
-    expect(tb.addMagnetIfCached('magnet:?xt=urn:btih:x', 'x')).rejects.toThrow('does not have it cached');
-    await new Promise((r) => setTimeout(r, 200));
+    await expect(tb.addMagnetIfCached('magnet:?xt=urn:btih:x', 'x')).rejects.toThrow('does not have it cached');
     expect(tb.isRateLimited()).toBe(false);
   });
 
   test('nothing that is moving is ever stopped', async () => {
     list = [running(2, { seeds: 4 })];
-    expect(tb.startQueued('77')).rejects.toThrow('Every TorBox slot is busy');
-    await new Promise((r) => setTimeout(r, 200));
+    await expect(tb.startQueued('77')).rejects.toThrow('Every TorBox slot is busy');
     expect(calls).toEqual(['start 77']);
   });
 });
