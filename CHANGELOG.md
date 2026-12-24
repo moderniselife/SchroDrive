@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.24.0] - 2026-12-24
+*Status: a login for the API*
+
+### Added ✨
+- **API key** (`SCHRODRIVE_API_KEY`, not set by default; `src/core/apiLogin.ts`): the API could be used by anyone who can reach port 8978, including changing settings. With a key set, everything under `/api` needs it, and the web GUI asks for it as a password. **Set one if SchröDrive can be reached from outside your home.** Apps that use the API need the key too (Tachyon: Requests, API key)
+
+### Fixed 🐛
+- **A Plex that is switched off** was asked for its sessions every few seconds, with an error in the log each time. It is now asked every five minutes, and the log says so once
+
 ### Version [0.23.1] - 2026-12-24
 *Status: a download that is waiting is not a failure*
 

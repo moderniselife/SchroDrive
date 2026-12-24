@@ -37,6 +37,7 @@ import crypto from "crypto";
 import { searchIndexer, searchIndexers, searchScrapers, searchProblems, pickBestResult, getMagnet, getProviderName, isIndexerConfigured, isAnyScraperConfigured } from "./indexers/index";
 import { addIndexer, availableIndexers, importFromProwlarr, listIndexers, refreshDefinitions, removeIndexer, searchBuiltin, testIndexer, updateIndexer, IndexerError } from "./indexers/builtin";
 import { resolveIndexerLink, withoutKey } from "./indexers/download";
+import { apiLogin } from "./core/apiLogin";
 import { MAX_LINKS, realSeeders, seederCheckOn } from "./services/seeders";
 import { capsXml, errorXml, feedXml, queryText } from "./indexers/torznab";
 import { registry, type DebridProvider, type TorrentInfo, type DownloadInfo } from "./providers";
@@ -68,6 +69,7 @@ import { extraViewsOn } from "./core/mediaClassifier";
 export function startServer() {
   const app = express();
   // .torrent files are bigger than this limit allows; that route reads its own body
+  app.use(apiLogin(config.apiKey, !!config.overseerrAuth));
   const json = express.json({ limit: "1mb" });
   app.use((req, res, next) => (req.method === "POST" && req.path === "/api/local-torrents" ? next() : json(req, res, next)));
   // The web GUI reaches the API through its own server, so browsers never
@@ -175,7 +177,7 @@ export function startServer() {
     res.json({
       ok: true,
       // What a media server can ask of this version, beyond what every version does
-      features: ["add-fallback", ...(seederCheckOn() ? ["seeders"] : [])],
+      features: ["add-fallback", ...(seederCheckOn() ? ["seeders"] : []), "api-key"],
       isDocker: isRunningInDocker(),
       services: {
         webhook: config.runWebhook,

@@ -44,6 +44,8 @@ export const config = {
   indexerProvider: (process.env.INDEXER_PROVIDER || "auto") as "prowlarr" | "jackett" | "auto",
   // Built-in indexers: how long to wait for one, where their definitions come from, and the key that
   // other apps use to search them (/torznab; off without one)
+  /** Everything under /api needs this key when it is set. */
+  apiKey: process.env.SCHRODRIVE_API_KEY || "",
   indexerApiKey: process.env.INDEXER_API_KEY || "",
   indexerDelayMs: asNumber(process.env.INDEXER_DELAY_MS, 1000),
   indexerTimeoutMs: asNumber(process.env.INDEXER_TIMEOUT_MS, 25_000),

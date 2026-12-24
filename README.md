@@ -778,6 +778,7 @@ SchroDrive can search tracker sites itself, without Prowlarr or Jackett: open **
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `SCHRODRIVE_API_KEY` | — | A login for the API and the web GUI. With it set, everything under `/api` needs the key (`X-Api-Key` header), and the GUI asks for it as a password (any user name). Set one if SchröDrive can be reached from outside your home: without it, whoever reaches port 8978 can change its settings |
 | `INDEXER_API_KEY` | — | Turns on `/torznab`, one feed of the built-in indexers for Radarr, Sonarr and other apps, with this key |
 | `INDEXER_TIMEOUT_MS` | `25000` | How long to wait for one site |
 | `INDEXER_DELAY_MS` | `1000` | At least this long between requests to the same site |
