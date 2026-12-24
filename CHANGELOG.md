@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.19.1] - 2026-12-24
+*Status: the progress feed says how many seeders a download has*
+
+### Added ✨
+- **Seeders in the progress feed** (`GET /api/progress`): `seeders` is what Real-Debrid, TorBox or AllDebrid sees for a torrent that isn't finished, or `null` when they don't say. Indexers' own counts are often wrong, so a media server can use this to give up on a dead torrent
+
 ### Version [0.19.0] - 2026-12-23
 *Status: media servers can show download progress*
 

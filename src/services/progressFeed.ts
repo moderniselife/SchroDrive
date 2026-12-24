@@ -25,6 +25,8 @@ export interface ProgressItem {
   speedBps: number;
   /** Seconds left at the current speed; null when it isn't moving. */
   etaSecs: number | null;
+  /** Seeders the provider is connected to or sees, while it downloads; null when it doesn't say. */
+  seeders: number | null;
   addedAt: string | null;
 }
 
@@ -48,6 +50,13 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0
 export function etaOf(size: number, percent: number, speedBps: number): number | null {
   if (speedBps <= 0 || size <= 0 || percent >= 100) return null;
   return Math.round((size * (100 - percent)) / 100 / speedBps);
+}
+
+/** Real-Debrid and AllDebrid say `seeders`, TorBox says `seeds`. Finished ones no longer have any. */
+function seedersOf(state: ProgressState, raw: any): number | null {
+  if (state !== 'downloading' && state !== 'queued') return null;
+  const n = raw?.seeders ?? raw?.seeds;
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 export interface DebridTorrent {
@@ -78,6 +87,7 @@ export function fromDebrid(provider: { id: string; displayName: string }, t: Deb
     size,
     speedBps,
     etaSecs: etaOf(size, percent, speedBps),
+    seeders: seedersOf(state, t.raw),
     addedAt: when && !Number.isNaN(when.getTime()) ? when.toISOString() : null,
   };
 }
@@ -112,6 +122,7 @@ export function fromLocal(t: LocalLike): ProgressItem {
     size: num(t.size),
     speedBps,
     etaSecs: etaOf(t.size, percent, speedBps),
+    seeders: null,
     addedAt: t.added_at ? new Date(t.added_at * 1000).toISOString() : null,
   };
 }
