@@ -28,6 +28,15 @@ describe('progress feed', () => {
     expect(q).toMatchObject({ state: 'queued', speedBps: 0, etaSecs: null });
   });
 
+  test('seeders are the provider\'s own count, and only while they matter', () => {
+    const of = (status: string, raw: any, progress = 0) => fromDebrid(rd, { name: 'x', status, progress, bytes: 10, raw }).seeders;
+    expect(of('downloading', { seeders: 0 })).toBe(0);
+    expect(of('stalled (no seeds)', { seeds: 0 })).toBe(0);
+    expect(of('downloading', { seeds: 7 })).toBe(7);
+    expect(of('downloading', {})).toBeNull();
+    expect(of('downloaded', { seeders: 3 }, 100)).toBeNull();
+  });
+
   test('a local torrent is read from bytes done', () => {
     const i = fromLocal({ name: 'Film', state: 'downloading', size: 1000, done: 250, down_bps: 50, added_at: 1_766_000_000 });
     expect(i).toMatchObject({ where: 'local', state: 'downloading', percent: 25, etaSecs: 15 });
