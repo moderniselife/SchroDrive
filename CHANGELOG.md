@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.23.0] - 2026-12-24
+*Status: real seeder counts for search results*
+
+### Added ✨
+- **Seeder check** (`POST /api/seeders`, off unless `CHECK_SEEDERS=true`; `src/services/seeders.ts`): the counts indexers show can be months old. This asks seven large public trackers how many people seed a search result right now. Says "not known" rather than 0 when too few answer or the torrent is announced elsewhere. Torrents from private trackers are never asked about. The trackers see this machine's own address, also with a VPN set for local torrents
+
 ### Version [0.22.0] - 2026-12-24
 *Status: downloads that get nowhere leave every debrid service*
 
