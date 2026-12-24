@@ -38,10 +38,26 @@ export function forgetDebrid(hash: string): void {
   try { getDb().prepare('DELETE FROM local_fallback WHERE hash = ?').run(hash.toUpperCase()); } catch { /* nothing to forget */ }
 }
 
+/** A service it was handed to gave up on it. With no other left, it is downloaded locally next. */
+export function handOver(hash: string, provider: string, now = Date.now()): void {
+  if (!fallbackOn()) return;
+  try {
+    const row = getDb().prepare('SELECT submissions FROM local_fallback WHERE hash = ?').get(hash.toUpperCase()) as { submissions: string } | null | undefined;
+    if (!row) return;
+    const left = (JSON.parse(row.submissions) as Submission[]).filter((s) => s.provider !== provider);
+    getDb().prepare('UPDATE local_fallback SET submissions = ?, check_at = CASE WHEN ? THEN ? ELSE check_at END WHERE hash = ?')
+      .run(JSON.stringify(left), left.length ? 0 : 1, now, hash.toUpperCase());
+  } catch (err: any) {
+    console.warn(`${LOG} Could not hand over ${hash.slice(0, 8)}: ${err?.message}`);
+  }
+}
+
 interface Verdict { kind: 'done' | 'gone' | 'unknown' | 'waiting'; progress: number }
 
 /** Where a torrent stands on the services it was handed to. */
 export async function debridVerdict(submissions: Submission[], provider: (id: string) => DebridProvider | undefined): Promise<Verdict> {
+  // Every service gave up on it
+  if (submissions.length === 0) return { kind: 'waiting', progress: 0 };
   let progress = -1;
   let unknown = false;
   for (const s of submissions) {

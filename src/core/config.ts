@@ -208,10 +208,14 @@ export const config = {
   torboxStuckHours: asNumber(process.env.TORBOX_STUCK_HOURS, 0),
   /** The same for one that never got a byte: it holds one of TorBox's few slots. 0 = the same limit. */
   torboxStuckEmptyHours: asNumber(process.env.TORBOX_STUCK_EMPTY_HOURS, 0),
+  /** Remove downloads that get nowhere from every debrid service. Turns TorBox's queue manager on too. */
+  debridBouncer: asBool(process.env.DEBRID_BOUNCER),
+  /** Minutes without a seeder or a byte before one is removed. */
+  bouncerPatienceMinutes: Math.max(5, asNumber(process.env.BOUNCER_PATIENCE_MIN, 20)),
   /** Keep TorBox's queue flowing: throw out what nobody seeds, start what waits. */
-  torboxQueueManager: String(process.env.TORBOX_QUEUE_MANAGER ?? "false").toLowerCase() === "true",
+  torboxQueueManager: asBool(process.env.TORBOX_QUEUE_MANAGER ?? process.env.DEBRID_BOUNCER),
   /** Minutes without a seeder or a byte before a torrent loses its slot. */
-  torboxQueuePatienceMinutes: Math.max(5, asNumber(process.env.TORBOX_QUEUE_PATIENCE_MIN, 20)),
+  torboxQueuePatienceMinutes: Math.max(5, asNumber(process.env.TORBOX_QUEUE_PATIENCE_MIN ?? process.env.BOUNCER_PATIENCE_MIN, 20)),
   /** Torrents to run at once; 0 = what the plan allows. */
   torboxSlots: asNumber(process.env.TORBOX_SLOTS, 0),
   // Runtime toggles for additional services
