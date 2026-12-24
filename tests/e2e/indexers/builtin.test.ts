@@ -35,7 +35,8 @@ caps:
     - {id: film, cat: Movies/HD, desc: Films}
     - {id: tv, cat: TV, desc: Shows}
   modes: {search: [q], movie-search: [q], tv-search: [q, season, ep]}
-settings: []
+settings:
+  - {name: sort, type: select, label: Sort, default: time_add, options: {time_add: created, seeders: seeders, size: size}}
 download:
   selectors:
     - {selector: "a#get", attribute: href}
@@ -158,7 +159,7 @@ describe('built-in indexers', () => {
         if (url.pathname === '/dl/7') return signedIn ? new Response(new Uint8Array(secret.file)) : new Response('no', { status: 403 });
         if (url.pathname === '/api/v1/indexer') {
           return Response.json([
-            { name: 'Open Bay', protocol: 'torrent', definitionName: 'openbay', fields: [{ name: 'definitionFile', value: 'openbay' }, { name: 'baseUrl', value: 'https://x' }] },
+            { name: 'Open Bay', protocol: 'torrent', definitionName: 'openbay', fields: [{ name: 'definitionFile', value: 'openbay' }, { name: 'baseUrl', value: 'https://x' }, { name: 'sort', value: 0 }] },
             { name: 'Old Hush', protocol: 'torrent', fields: [{ name: 'definitionFile', value: 'oldhush' }, { name: 'username', value: 'joe' }, { name: 'password', value: '********' }] },
             { name: 'TorrentGalaxyClone', protocol: 'torrent', fields: [{ name: 'definitionFile', value: 'torrentgalaxyclone' }] },
           ]);
@@ -306,6 +307,8 @@ describe('built-in indexers', () => {
     Object.assign(config, { prowlarrUrl: base, prowlarrApiKey: 'pk' });
     try {
       expect(await importFromProwlarr()).toEqual({ added: ['Open Bay'], needs_login: ['Hush'], already: [], not_available: ['TorrentGalaxyClone'] });
+      // Prowlarr counts choices in the order of their keys: seeders, size, time_add
+      expect(listIndexers().find((i) => i.name === 'Open Bay')!.settings.map((s) => s.value)).toEqual(['seeders']);
       const hush = listIndexers().find((i) => i.name === 'Hush')!;
       expect(hush.enabled).toBe(false);
       expect(hush.settings.map((s) => s.value)).toEqual(['joe', '']);

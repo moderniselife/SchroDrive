@@ -292,6 +292,9 @@ export function builtinProblems(): string[] {
 
 // ------------------------------------------------------------------ Prowlarr
 
+/** Prowlarr saves a choice as its place in the list, sorted by key: not in the definition's own order. */
+const byKey = (options: Record<string, string> = {}) => Object.keys(options).sort((a, b) => a.localeCompare(b, 'en'));
+
 export interface ProwlarrImport { added: string[]; needs_login: string[]; already: string[]; not_available: string[] }
 
 /** Adds what Prowlarr has. It never gives passwords out, so private trackers come over switched off until those are typed in. */
@@ -314,7 +317,7 @@ export async function importFromProwlarr(): Promise<ProwlarrImport> {
     const wanted = settingsOf(def, {});
     const settings = Object.fromEntries(wanted
       .filter((s) => fields[s.name] !== undefined && fields[s.name] !== null && !/^\*+$/.test(String(fields[s.name])))
-      .map((s) => [s.name, s.type === 'select' && typeof fields[s.name] === 'number' ? Object.keys(s.options ?? {})[Number(fields[s.name])] ?? fields[s.name] : fields[s.name]]));
+      .map((s) => [s.name, s.type === 'select' && typeof fields[s.name] === 'number' ? byKey(s.options)[Number(fields[s.name])] ?? fields[s.name] : fields[s.name]]));
     const incomplete = def.type !== 'public' && wanted.some((s) => (s.secret || s.name === 'username') && !settings[s.name]);
     await addIndexer(def.id, { settings, enabled: !incomplete }, false);
     (incomplete ? out.needs_login : out.added).push(def.name);

@@ -203,6 +203,9 @@ export function extractTvdbId(item: PlexWatchlistItem): number | undefined {
   return undefined;
 }
 
+const PLEX_DOWN_MS = 5 * 60_000;
+let plexDownSince = { asked: 0, said: false };
+
 /**
  * Checks if there are any active streaming sessions on the Plex server.
  *
@@ -212,6 +215,9 @@ export async function isPlexStreaming(): Promise<boolean> {
   const plexUrl = config.plexUrl;
   const token = config.plexToken;
   if (!plexUrl || !token) return false;
+
+  // Asked every few seconds from many places: one that is switched off is left alone for a while
+  if (Date.now() - plexDownSince.asked < PLEX_DOWN_MS) return false;
 
   const url = `${plexUrl.replace(/\/$/, '')}/status/sessions`;
   try {
@@ -223,9 +229,17 @@ export async function isPlexStreaming(): Promise<boolean> {
       timeout: 5000,
     });
 
+    if (plexDownSince.said) console.log(`[${new Date().toISOString()}][plex] Plex answers again`);
+    plexDownSince = { asked: 0, said: false };
     const size = Number(res.data?.MediaContainer?.size ?? 0);
     return size > 0;
   } catch (err: any) {
+    // Nothing is listening there: a server that is off, not one that is slow
+    if (/ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/.test(`${err?.code} ${err?.message}`)) {
+      if (!plexDownSince.said) console.warn(`[${new Date().toISOString()}][plex] Plex isn't running at ${plexUrl}; asking again every ${PLEX_DOWN_MS / 60_000} minutes. Clear PLEX_URL if you don't use it any more`);
+      plexDownSince = { asked: Date.now(), said: true };
+      return false;
+    }
     console.error(`[${new Date().toISOString()}][plex] Failed to check Plex streaming sessions:`, err?.message || String(err));
     return false;
   }
