@@ -187,6 +187,9 @@ function torboxDetail(err: any): string {
   return String(d?.detail || d?.error || err?.message || err);
 }
 
+/** TorBox refuses a torrent that is in its queue already. It has it, so that isn't a failure. */
+export const alreadyQueued = (err: any): boolean => /already\s+(been\s+|in\s+(the\s+|your\s+)?)?queue/i.test(`${err?.message || ''} ${torboxDetail(err)}`);
+
 /** Every slot is taken: TorBox's words for it, or its error code. */
 const NO_SLOT = /active.{0,20}limit|limit reached|too many active|slot|concurrent/i;
 
@@ -457,6 +460,11 @@ export class TorBoxProvider implements DebridProvider {
       const id = String(data?.torrent_id || data?.id || '');
       return { id };
     } catch (err: any) {
+      if (alreadyQueued(err)) {
+        rateLimiter.recordSuccess(PROVIDER_NAME);
+        console.log(`[${new Date().toISOString()}][torbox] already waiting in the queue`, { name });
+        return { id: '' }; // as for any torrent that goes to the queue
+      }
       checkPlanError(err);
       this.handleError(err, 'add magnet');
       throw err;
@@ -534,6 +542,11 @@ export class TorBoxProvider implements DebridProvider {
 
       return { id: torrentId };
     } catch (err: any) {
+      if (alreadyQueued(err)) {
+        rateLimiter.recordSuccess(PROVIDER_NAME);
+        console.log(`[${new Date().toISOString()}][torbox] already waiting in the queue`, { name });
+        return { id: '' }; // as for any torrent that goes to the queue
+      }
       checkPlanError(err);
       this.handleError(err, 'add torrent file');
       throw err;
