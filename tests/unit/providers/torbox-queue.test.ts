@@ -37,6 +37,8 @@ describe('starting a queued torrent', () => {
     });
     app.post('/v1/api/torrents/controltorrent', (q, r) => { calls.push(`${q.body.operation} t${q.body.torrent_id}`); full = false; r.json({ success: true }); });
     app.post('/v1/api/torrents/createtorrent', express.raw({ type: '*/*' }), (q, r) => {
+      if (String(q.body).includes('In.The.Queue')) { r.status(400).json({ success: false, error: 'DIFF_ISSUE', detail: 'Download already queued.' }); return; }
+      if (String(q.body).includes('Refused')) { r.status(400).json({ success: false, error: 'BOZO_TORRENT', detail: 'Invalid torrent.' }); return; }
       if (String(q.body).includes('add_only_if_cached')) { r.status(404).json({ success: false, error: 'DOWNLOAD_NOT_CACHED', detail: 'Not cached.' }); return; } calls.push('add'); r.json({ success: true, data: { torrent_id: 9 } }); });
     server = await new Promise((done) => { const s = app.listen(0, '127.0.0.1', () => done(s)); });
     Object.assign(config, { torboxApiKey: 'k', torboxBaseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
@@ -63,6 +65,13 @@ describe('starting a queued torrent', () => {
   test('one it does not have cached is refused, and that is no outage', async () => {
     await expect(tb.addMagnetIfCached('magnet:?xt=urn:btih:x', 'x')).rejects.toThrow('does not have it cached');
     expect(tb.isRateLimited()).toBe(false);
+  });
+
+  test('one that is in the queue already counts as added, a refused one does not', async () => {
+    const magnet = `magnet:?xt=urn:btih:${'b'.repeat(40)}`;
+    expect(await tb.addMagnet(magnet, 'In.The.Queue')).toEqual({ id: '' });
+    expect(await tb.addTorrentFile(Buffer.from('d4:infod4:name1:xee'), 'In.The.Queue')).toEqual({ id: '' });
+    await expect(tb.addMagnet(magnet, 'Refused')).rejects.toThrow();
   });
 
   test('nothing that is moving is ever stopped', async () => {
