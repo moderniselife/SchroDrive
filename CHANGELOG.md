@@ -13,6 +13,7 @@ and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.
 
 ### Fixed 🐛
 - **A Plex that is switched off** was asked for its sessions every few seconds, with an error in the log each time. It is now asked every five minutes, and the log says so once
+- **Bringing indexers over from Prowlarr** mixed up choices such as the sort order ("newest first" could become "oldest first"). Check those settings on indexers you brought over before
 
 ### Version [0.23.1] - 2026-12-24
 *Status: a download that is waiting is not a failure*
