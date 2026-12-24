@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on Keep a Changelog (https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Semantic Versioning (https://semver.org/spec/v2.0.0.html).
 
+### Version [0.22.0] - 2026-12-24
+*Status: downloads that get nowhere leave every debrid service*
+
+### Added ✨
+- **Bouncer for every debrid service** (`DEBRID_BOUNCER=true`, off by default; `src/services/bouncer.ts`): every two minutes, removes downloads that got nothing for `BOUNCER_PATIENCE_MIN` (20) minutes with no seeders. Three times as long on services that don't report seeders, and six times for one that has part of its files. Ones that wait their turn or are being processed are left alone. Turns `TORBOX_QUEUE_MANAGER` on as well. Removed ones are named in the log
+
 ### Version [0.21.0] - 2026-12-24
 *Status: TorBox's queue keeps moving*
 

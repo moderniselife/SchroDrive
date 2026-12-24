@@ -56,9 +56,18 @@ export function etaOf(size: number, percent: number, speedBps: number): number |
 
 /** Real-Debrid and AllDebrid say `seeders`, TorBox says `seeds`. Finished ones no longer have any. */
 function seedersOf(state: ProgressState, raw: any): number | null {
-  if (state !== 'downloading' && state !== 'queued') return null;
+  return state === 'downloading' || state === 'queued' ? seedersIn(raw) : null;
+}
+
+/** The seeders a service reports for a torrent, or null when it doesn't. */
+export function seedersIn(raw: any): number | null {
   const n = raw?.seeders ?? raw?.seeds;
   return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/** Its download speed, by the names the services use. */
+export function speedIn(raw: any): number {
+  return Math.max(0, ...['speed', 'download_speed', 'downloadSpeed', 'down_speed', 'rate_download', 'downloadRate'].map((k) => num(raw?.[k])));
 }
 
 export interface DebridTorrent {

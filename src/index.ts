@@ -1,3 +1,4 @@
+import { startBouncer } from "./services/bouncer";
 import { startTorboxQueue } from "./services/torboxQueue";
 import type { TorBoxProvider } from "./providers/torbox";
 import { startLocalTorrents, stopLocalTorrents } from "./services/localTorrents";
@@ -164,6 +165,7 @@ program
     // Keep TorBox's own queue moving
     const torbox = registry.enabled().find((p) => p.id === "torbox");
     if (torbox) startTorboxQueue(torbox as TorBoxProvider);
+    startBouncer();
 
     // Start our own torrent client
     if (config.localTorrentsEnabled) {
